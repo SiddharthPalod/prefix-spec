@@ -1,0 +1,18 @@
+package router
+
+import "context"
+
+// RouteDecision describes the worker and speculative decoding parameters chosen for a request.
+type RouteDecision struct {
+	TargetWorker  string
+	DecodeWorker  string // Reserved for L4 disaggregated prefill/decode
+	MatchedTokens int    // Always 0 in L1
+	EnableSpec    bool   // Always false in L1
+	DraftK        int    // Always 0 in L1
+}
+
+// Router selects a target worker for incoming requests and receives post-stream feedback.
+type Router interface {
+	Select(ctx context.Context, sessionID string, prompt string) (RouteDecision, error)
+	ReportOutcome(sessionID, workerID string, ttftMs float64, tpotMs float64, hitTokens int)
+}

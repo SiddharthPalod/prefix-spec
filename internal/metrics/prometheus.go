@@ -1,0 +1,72 @@
+package metrics
+
+import (
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+// Collector encapsulates all Prometheus metrics emitted by prefix-spec.
+type Collector struct {
+	mode string
+
+	ttft         *prometheus.HistogramVec
+	tpot         *prometheus.HistogramVec
+	requests     *prometheus.CounterVec
+	inflight     *prometheus.GaugeVec
+	outputTokens *prometheus.CounterVec
+}
+
+// NewCollector registers prefix-spec metrics with reg and tags all observations with mode.
+func NewCollector(reg prometheus.Registerer, mode string) *Collector {
+	c := &Collector{
+		mode: mode,
+		ttft: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "prefixspec_ttft_seconds",
+			Help:    "Time to first non-empty token chunk in seconds.",
+			Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10},
+		}, []string{"mode", "worker"}),
+		tpot: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "prefixspec_tpot_seconds",
+			Help:    "Time per output token in seconds.",
+			Buckets: []float64{0.01, 0.025, 0.05, 0.1, 0.2, 0.5},
+		}, []string{"mode", "worker"}),
+		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "prefixspec_requests_total",
+			Help: "Total proxied chat completion requests by status.",
+		}, []string{"mode", "worker", "status"}),
+		inflight: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "prefixspec_inflight_requests",
+			Help: "Currently active SSE streams per worker.",
+		}, []string{"mode", "worker"}),
+		outputTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "prefixspec_output_tokens_total",
+			Help: "Total generated output token chunks per worker.",
+		}, []string{"mode", "worker"}),
+	}
+
+	reg.MustRegister(c.ttft, c.tpot, c.requests, c.inflight, c.outputTokens)
+	return c
+}
+
+// IncInflight increments the active stream count for worker.
+func (c *Collector) IncInflight(worker string) {
+	c.inflight.WithLabelValues(c.mode, worker).Inc()
+}
+
+// DecInflight decrements the active stream count for worker.
+func (c *Collector) DecInflight(worker string) {
+	c.inflight.WithLabelValues(c.mode, worker).Dec()
+}
+
+// ObserveStream records completion metrics for a finished or cancelled SSE stream.
+func (c *Collector) ObserveStream(worker, status string, ttftSec, tpotSec float64, outputTokens int) {
+	c.requests.WithLabelValues(c.mode, worker, status).Inc()
+	if ttftSec > 0 {
+		c.ttft.WithLabelValues(c.mode, worker).Observe(ttftSec)
+	}
+	if tpotSec > 0 {
+		c.tpot.WithLabelValues(c.mode, worker).Observe(tpotSec)
+	}
+	if outputTokens > 0 {
+		c.outputTokens.WithLabelValues(c.mode, worker).Add(float64(outputTokens))
+	}
+}

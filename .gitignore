@@ -1,0 +1,22 @@
+# Binaries
+prefix-spec
+prefix-spec.exe
+*.exe
+*.out
+*.test
+
+# Models & large artifacts
+models/
+*.gguf
+*.bin
+
+# Benchmark outputs (keep committed baselines explicitly if needed)
+bench/traces.jsonl
+bench/results_*.csv
+bench/results_*.md
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

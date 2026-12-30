@@ -1,0 +1,36 @@
+services:
+  worker-1:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    volumes:
+      - ../models:/models:ro
+    command: >
+      -m /models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf
+      --host 0.0.0.0 --port 8080
+      -c 4096 --parallel 2
+      -fit off --cont-batching --slots --metrics
+    ports:
+      - "8081:8080"
+
+  worker-2:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    volumes:
+      - ../models:/models:ro
+    command: >
+      -m /models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf
+      --host 0.0.0.0 --port 8080
+      -c 4096 --parallel 2
+      -fit off --cont-batching --slots --metrics
+    ports:
+      - "8082:8080"
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
