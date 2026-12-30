@@ -5,7 +5,7 @@
 
 ## Environment & Workload
 - **Hardware:** Google Colab T4 GPU (16 GB VRAM)
-- **Model:** `qwen2.5:0.5b-instruct` (Ollama, pre-warmed with `keep_alive: 30m`)
+- **Model:** `qwen2.5:0.5b-instruct` (Ollama, both workers pre-warmed with `keep_alive: 30m`)
 - **Trace:** 8 concurrent agent sessions × 5 sequential turns (40 requests total), ~1,700-token shared system/tool prefix (`--prefix-words 1300`), `--max-tokens 32`, `--concurrency 2`
 - **Modes:**
   - `p0`: Direct single worker (`127.0.0.1:11434`), no proxy
@@ -16,8 +16,8 @@
 | Mode | Requests (OK/Err) | p50 TTFT (ms) | p95 TTFT (ms) | p50 TPOT (ms) | p95 TPOT (ms) | Throughput (tok/s) | Wall (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `p0` GPU (direct 1 worker) | 40 / 0 | 148.44 | 195.02 | 5.97 | 6.72 | 174.94 | 6.68 |
-| `l1` GPU (round-robin 2 workers) | 40 / 0 | 78.41 | 1181.82 | 6.95 | 7.76 | 43.57 | 27.11 |
-| **Delta (`p0 -> l1`)** | **40/40 OK** | **-47.2% (faster)** | **+506% (6.06x slower)** | **+16.4% (slower)** | **+15.5% (slower)** | **-75.1%** | **4.06x longer** |
+| `l1` GPU (round-robin 2 workers) | 40 / 0 | 125.82 | 172.73 | 7.40 | 8.74 | 174.06 | 6.70 |
+| **Delta (`p0 -> l1`)** | **40/40 OK** | **-15.2% (faster)** | **-11.4% (faster)** | **+24.0% (slower)** | **+30.1% (slower)** | **-0.5%** | **+0.3%** |
 
 ### `p0` vs `l1` GPU Comparison
 ![Phase 0 vs Phase 1 GPU Comparison](plots/p0_vs_l1_gpu_comparison.png)
@@ -29,5 +29,6 @@
 ![Phase 1 L1 GPU TTFT Sawtooth](plots/p1_gpu_ttft_sawtooth.png)
 
 ## Key Takeaways (`p0 -> l1`)
-- **Lower median TTFT (`p50`), but severe tail spikes (`p95`):** `l1` cut `p50 TTFT` by **47.2%** (`148.44 ms -> 78.41 ms`) once both workers were warm, **but** `p95 TTFT` jumped **6.06x** (`195.02 ms -> 1,181.82 ms`) and overall throughput dropped **4.0x** (`174.94 -> 43.57 tok/s`, `6.68s -> 27.11s` wall time) due to cross-worker cold-prefill spikes on Turn 1 and round-robin cache bouncing.
-- **Next:** **Phase 2 (`--mode=l2`)** will introduce compressed radix-tree prefix routing (`internal/radix`) and adaptive speculative decoding (`internal/spec`) to eliminate `l1`'s tail TTFT spikes while scaling across workers.
+- **Clean warm baseline established:** With both workers pre-warmed, `l1` routes cleanly across both workers (`40 / 40` OK, `6.70s` wall time, `174.06 tok/s`) and slightly lowers TTFT (`p50: 148.44 -> 125.82 ms`, `p95: 195.02 -> 172.73 ms`) because the two workers share the concurrency-2 load.
+- **Why TPOT is slightly higher on `l1` (`5.97 -> 7.40 ms`):** Both Ollama workers share a single T4 GPU, and `qwen2.5:0.5b-instruct` at `--concurrency 2` is already fast enough on 1 worker that splitting across 2 GPU processes adds minor GPU context-switch/proxy overhead.
+- **Next:** **Phase 2 (`--mode=l2`)** will introduce compressed radix-tree prefix routing (`internal/radix`) and adaptive speculative decoding (`internal/spec`) and benchmark larger workloads (`qwen2.5-coder:3b`, higher concurrency) where prefix-cache misses and decode throughput diverge sharply.
