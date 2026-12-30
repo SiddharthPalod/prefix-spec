@@ -63,3 +63,22 @@ func TestTreeRemoveWorkerAndConcurrency(t *testing.T) {
 		t.Fatalf("expected w0 to be purged, got matched=%d", m["w0"])
 	}
 }
+
+func TestTreeTTLExpiryAndEmptyPrompt(t *testing.T) {
+	if hashes := HashBlocks("   \n\t  ", 4); hashes != nil {
+		t.Fatalf("expected nil hashes for whitespace prompt, got %v", hashes)
+	}
+
+	tree := NewTree(100, 15*time.Millisecond)
+	h := HashBlocks("alpha beta gamma delta", 2)
+	tree.Insert(h, "w1")
+
+	if m := tree.Match(h); m["w1"] != 2 {
+		t.Fatalf("expected immediate match=2, got %d", m["w1"])
+	}
+
+	time.Sleep(30 * time.Millisecond)
+	if m := tree.Match(h); m["w1"] != 0 {
+		t.Fatalf("expected expired TTL match=0, got %d", m["w1"])
+	}
+}

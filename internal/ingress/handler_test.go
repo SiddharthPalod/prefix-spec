@@ -147,6 +147,88 @@ func TestHandlerClientCancellationPropagates(t *testing.T) {
 	assertMetricValue(t, mfs, "prefixspec_inflight_requests", 0)
 }
 
+type trackingRouter struct {
+	worker  string
+	selects atomic.Int64
+	reports atomic.Int64
+}
+
+func (tr *trackingRouter) Select(_ context.Context, _, _ string) (router.RouteDecision, error) {
+	tr.selects.Add(1)
+	return router.RouteDecision{TargetWorker: tr.worker}, nil
+}
+
+func (tr *trackingRouter) ReportOutcome(_, _ string, _, _ float64, _ int) {
+	tr.reports.Add(1)
+}
+
+func TestHandlerNonSSEAndErrorsAlwaysReportOutcome(t *testing.T) {
+	errWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/chat/completions":
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "fail500") {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte("boom"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+		}
+	}))
+	defer errWorker.Close()
+
+	pool := worker.NewPool([]string{errWorker.URL}, time.Second)
+	reg := prometheus.NewRegistry()
+	collector := metrics.NewCollector(reg, "l2")
+	tr := &trackingRouter{worker: errWorker.URL}
+	h := NewHandler(tr, pool, collector, 5*time.Second)
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	proxySrv := httptest.NewServer(mux)
+	defer proxySrv.Close()
+
+	// 1. Non-SSE stream=false
+	resp, err := http.Post(proxySrv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"stream":false,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatalf("non-SSE request failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for non-SSE, got %d", resp.StatusCode)
+	}
+
+	// 2. Upstream 500
+	resp, err = http.Post(proxySrv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"stream":true,"messages":[{"role":"user","content":"fail500"}]}`))
+	if err != nil {
+		t.Fatalf("500 request failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", resp.StatusCode)
+	}
+
+	// 3. Healthz 503 when all workers down
+	errWorker.Close()
+	pool.CheckOnce(context.Background())
+	hzResp, err := http.Get(proxySrv.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("healthz failed: %v", err)
+	}
+	hzResp.Body.Close()
+	if hzResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when 0 healthy workers, got %d", hzResp.StatusCode)
+	}
+
+	if tr.selects.Load() != 2 || tr.reports.Load() != 2 {
+		t.Fatalf("expected selects==reports==2 (no leak), got selects=%d reports=%d", tr.selects.Load(), tr.reports.Load())
+	}
+}
+
 func assertMetricValue(t *testing.T, mfs []*dto.MetricFamily, name string, want float64) {
 	t.Helper()
 	for _, mf := range mfs {

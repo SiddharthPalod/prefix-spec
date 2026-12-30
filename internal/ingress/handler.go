@@ -35,12 +35,13 @@ func NewHandler(r router.Router, pool *worker.Pool, m *metrics.Collector, reques
 }
 
 type chatRequestMeta struct {
-	Stream    bool   `json:"stream"`
-	SessionID string `json:"session_id"`
-	User      string `json:"user"`
+	Stream    bool            `json:"stream"`
+	SessionID string          `json:"session_id"`
+	User      string          `json:"user"`
+	Tools     json.RawMessage `json:"tools"`
 	Messages  []struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
 	} `json:"messages"`
 }
 
@@ -103,6 +104,11 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	h.metrics.IncInflight(workerURL)
 	defer h.metrics.DecInflight(workerURL)
 
+	var ttftMs, tpotMs float64
+	defer func() {
+		h.router.ReportOutcome(sessionID, workerURL, ttftMs, tpotMs, decision.MatchedTokens)
+	}()
+
 	upstreamReq, err := http.NewRequestWithContext(
 		r.Context(),
 		http.MethodPost,
@@ -163,28 +169,42 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 
 	ttftSec := stats.TTFT.Seconds()
 	tpotSec := stats.TPOT.Seconds()
+	ttftMs = ttftSec * 1000
+	tpotMs = tpotSec * 1000
 	h.metrics.ObserveStream(workerURL, status, ttftSec, tpotSec, stats.OutputTokens)
-	h.router.ReportOutcome(sessionID, workerURL, ttftSec*1000, tpotSec*1000, decision.MatchedTokens)
 }
 
 func buildPromptPreview(meta chatRequestMeta) string {
-	if len(meta.Messages) == 0 {
+	if len(meta.Messages) == 0 && len(meta.Tools) == 0 {
 		return ""
 	}
 	var sb strings.Builder
-	for i, m := range meta.Messages {
-		if i > 0 {
+	if len(meta.Tools) > 0 {
+		sb.WriteString("tools: ")
+		sb.Write(bytes.TrimSpace(meta.Tools))
+	}
+	for _, m := range meta.Messages {
+		if sb.Len() > 0 {
 			sb.WriteByte('\n')
 		}
 		sb.WriteString(m.Role)
 		sb.WriteString(": ")
-		sb.WriteString(m.Content)
+		var text string
+		if err := json.Unmarshal(m.Content, &text); err == nil {
+			sb.WriteString(text)
+		} else {
+			sb.Write(bytes.TrimSpace(m.Content))
+		}
 	}
 	return sb.String()
 }
 
 func copyResponseHeaders(dst, src http.Header) {
 	for k, vals := range src {
+		switch http.CanonicalHeaderKey(k) {
+		case "Connection", "Keep-Alive", "Transfer-Encoding", "Content-Length":
+			continue
+		}
 		for _, v := range vals {
 			dst.Add(k, v)
 		}
