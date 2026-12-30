@@ -23,7 +23,8 @@
 - **Why `p0` still stayed close to `l2` on 1 T4 GPU (Current Limitation):**
   1. Both `l2` workers share the **same single T4 GPU** (16 GB VRAM), so total compute/memory bandwidth is still bounded by 1 GPU.
   2. All 20 sessions in this trace shared **one** ~2,600-token system prompt, which fit comfortably inside `p0`'s 16 GB VRAM without KV-cache eviction.
-- **Why this leads to Phase 3 (`l3`: Tiered KV + CPU RAM Offload):** To break `p0` even on a single T4 GPU—and show why VRAM capacity matters—the workload needs **multiple distinct long prefixes whose total KV working set exceeds 1 worker's VRAM** (forcing KV eviction and cold prefills). **Phase 3 (`--mode=l3`)** adds a global block-hash index with CPU RAM / shared-pool KV offload (`vLLM + LMCache` or `llama.cpp` slot staging) to restore warm KV blocks on Tier-1 VRAM misses.
+- **Why `spec.Gate` wasn't exercised against Ollama:** `spec.Gate` (rolling $\alpha$ threshold + hysteresis + queue bypass) is implemented and unit-tested in `internal/spec`, **but** `ollama serve` does not expose per-request draft depth (`n_draft`) or `draft_n_accepted` telemetry over `/v1/chat/completions` SSE. Thus, these Ollama T4 GPU numbers isolate the **radix prefix routing + queue-scoring** gains of `l2` (full `spec.Gate` activation requires `llama-server` with `-md` / `--spec-type`).
+- **Why this leads to Phase 3 (`l3`: Tiered KV + CPU RAM Offload):** To break `p0` even on a single T4 GPU—and show why VRAM capacity matters—the workload needs **multiple distinct long prefixes whose total KV working set exceeds 1 worker's VRAM** (forcing KV eviction and cold prefills). **Phase 3 (`--mode=l3`)** adds a global block-hash index with CPU RAM / shared-pool KV offload (`llama-server` `--slot-save-path` on `/dev/shm` or `vLLM + LMCache`) to restore warm KV blocks on Tier-1 VRAM misses.
 
 ---
 
