@@ -2,9 +2,6 @@ package router
 
 import (
 	"context"
-	"math"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/SiddharthPalod/prefix-spec/internal/metrics"
@@ -44,10 +41,7 @@ type L2Radix struct {
 	gate     *spec.Gate
 	metrics  *metrics.Collector
 	cfg      L2Config
-	rrOffset atomic.Uint64
-
-	mu       sync.Mutex
-	inflight map[string]int
+	tracker  *inflightTracker
 }
 
 // NewL2Radix constructs an L2Radix router. collector may be nil in unit tests.
@@ -73,12 +67,12 @@ func NewL2Radix(pool WorkerProvider, cfg L2Config, collector *metrics.Collector)
 	}
 
 	return &L2Radix{
-		pool:     pool,
-		tree:     radix.NewTree(cfg.MaxNodes, cfg.PrefixTTL),
-		gate:     spec.NewGate(cfg.Spec),
-		metrics:  collector,
-		cfg:      cfg,
-		inflight: make(map[string]int),
+		pool:    pool,
+		tree:    radix.NewTree(cfg.MaxNodes, cfg.PrefixTTL),
+		gate:    spec.NewGate(cfg.Spec),
+		metrics: collector,
+		cfg:     cfg,
+		tracker: newInflightTracker(cfg.QueueScale),
 	}
 }
 
@@ -99,33 +93,14 @@ func (r *L2Radix) Select(ctx context.Context, sessionID string, prompt string) (
 	totalBlocks := len(hashes)
 	matchedByWorker := r.tree.Match(hashes)
 
-	r.mu.Lock()
-	start := int(r.rrOffset.Add(1)-1) % len(workers)
-	bestWorker := workers[start]
-	bestScore := math.Inf(-1)
-	bestMatched := 0
-
-	for i := 0; i < len(workers); i++ {
-		w := workers[(start+i)%len(workers)]
-		matched := matchedByWorker[w]
-
+	bestWorker, queueDepth := r.tracker.pickBest(workers, func(w string, normQueue float64) float64 {
 		hitRatio := 0.0
 		if totalBlocks > 0 {
-			hitRatio = float64(matched) / float64(totalBlocks)
+			hitRatio = float64(matchedByWorker[w]) / float64(totalBlocks)
 		}
-		normQueue := math.Min(1.0, float64(r.inflight[w])/r.cfg.QueueScale)
-		score := r.cfg.Beta*hitRatio - r.cfg.Lambda*normQueue
-
-		if score > bestScore {
-			bestScore = score
-			bestWorker = w
-			bestMatched = matched
-		}
-	}
-
-	queueDepth := r.inflight[bestWorker]
-	r.inflight[bestWorker] = queueDepth + 1
-	r.mu.Unlock()
+		return r.cfg.Beta*hitRatio - r.cfg.Lambda*normQueue
+	})
+	bestMatched := matchedByWorker[bestWorker]
 
 	r.tree.Insert(hashes, bestWorker)
 
@@ -150,14 +125,7 @@ func (r *L2Radix) Select(ctx context.Context, sessionID string, prompt string) (
 
 // ReportOutcome releases the inflight slot tracked for workerID.
 func (r *L2Radix) ReportOutcome(_ string, workerID string, _ float64, _ float64, _ int) {
-	if workerID == "" {
-		return
-	}
-	r.mu.Lock()
-	if r.inflight[workerID] > 0 {
-		r.inflight[workerID]--
-	}
-	r.mu.Unlock()
+	r.tracker.release(workerID)
 }
 
 // RecordSpecOutcome feeds observed speculative draft acceptance into the adaptive gate.

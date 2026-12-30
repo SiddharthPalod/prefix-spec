@@ -34,8 +34,9 @@ TURN_PROMPTS = [
 ]
 
 
-def build_shared_system_prompt(target_words: int) -> str:
+def build_shared_system_prompt(target_words: int, prefix_id: int = 0) -> str:
     header = (
+        f"[Workspace Profile #{prefix_id + 1:02d}] "
         "You are a senior systems engineer reviewing an L7 LLM inference proxy.\n"
         "Follow these strict invariants, tool schemas, and architectural constraints.\n\n"
         f"Tool Definitions:\n{json.dumps(TOOL_SPEC, indent=2)}\n\n"
@@ -51,20 +52,20 @@ def build_shared_system_prompt(target_words: int) -> str:
     word_count = len(header.split())
     idx = 0
     while word_count < target_words:
-        line = f"[Rule {idx + 1:03d}] {rule_block}"
+        line = f"[P{prefix_id + 1:02d}-Rule {idx + 1:03d}] {rule_block}"
         parts.append(line)
         word_count += len(line.split())
         idx += 1
     return "".join(parts)
 
 
-def generate_traces(sessions: int, turns: int, prefix_words: int, max_tokens: int) -> list[dict]:
-    system_prompt = build_shared_system_prompt(prefix_words)
+def generate_traces(sessions: int, turns: int, prefix_words: int, max_tokens: int, distinct_prefixes: int = 1) -> list[dict]:
+    prefixes = [build_shared_system_prompt(prefix_words, p) for p in range(max(1, distinct_prefixes))]
     records = []
 
     for s in range(sessions):
         session_id = f"agent-session-{s + 1:03d}"
-        history = [{"role": "system", "content": system_prompt}]
+        history = [{"role": "system", "content": prefixes[s % len(prefixes)]}]
         session_turns = []
 
         for t in range(turns):
@@ -94,11 +95,12 @@ def main() -> None:
     parser.add_argument("--turns", type=int, default=5, help="Sequential turns per session")
     parser.add_argument("--prefix-words", type=int, default=1300, help="Approx words in shared system prompt (~1700 tokens)")
     parser.add_argument("--max-tokens", type=int, default=128, help="Max tokens per turn")
+    parser.add_argument("--distinct-prefixes", type=int, default=1, help="Number of distinct system prefixes (>1 triggers KV capacity overflow)")
     parser.add_argument("--output", type=Path, default=Path("bench/out/traces.jsonl"), help="Output JSONL path")
     args = parser.parse_args()
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    records = generate_traces(args.sessions, args.turns, args.prefix_words, args.max_tokens)
+    records = generate_traces(args.sessions, args.turns, args.prefix_words, args.max_tokens, args.distinct_prefixes)
     with args.output.open("w", encoding="utf-8") as f:
         for rec in records:
             f.write(json.dumps(rec) + "\n")

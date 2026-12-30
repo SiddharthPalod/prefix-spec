@@ -19,6 +19,12 @@ type Collector struct {
 	radixLookup    *prometheus.HistogramVec
 	specAcceptance *prometheus.HistogramVec
 	specGateBypass *prometheus.CounterVec
+
+	// Phase 3 metrics
+	kvTierHits       *prometheus.CounterVec
+	kvHydrateSeconds *prometheus.HistogramVec
+	kvOffloadBytes   *prometheus.CounterVec
+	kvAdmissionDrops *prometheus.CounterVec
 }
 
 // NewCollector registers prefix-spec metrics with reg and tags all observations with mode.
@@ -66,6 +72,23 @@ func NewCollector(reg prometheus.Registerer, mode string) *Collector {
 			Name: "prefixspec_spec_gate_bypass_total",
 			Help: "Count of speculative decoding gate bypasses by reason.",
 		}, []string{"mode", "reason"}),
+		kvTierHits: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "prefixspec_kv_tier_hits_total",
+			Help: "Prefix cache hits by tier (gpu_slot, cpu_pool, miss).",
+		}, []string{"mode", "tier"}),
+		kvHydrateSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "prefixspec_kv_hydrate_seconds",
+			Help:    "Time spent hydrating Tier-2 KV blocks before first token.",
+			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0},
+		}, []string{"mode", "tier"}),
+		kvOffloadBytes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "prefixspec_kv_offload_bytes",
+			Help: "Total KV-cache bytes offloaded to Tier-2 storage.",
+		}, []string{"mode", "backend"}),
+		kvAdmissionDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "prefixspec_kv_admission_drops_total",
+			Help: "Tier-2 KV hydration drops by backpressure reason.",
+		}, []string{"mode", "reason"}),
 	}
 
 	reg.MustRegister(
@@ -78,6 +101,10 @@ func NewCollector(reg prometheus.Registerer, mode string) *Collector {
 		c.radixLookup,
 		c.specAcceptance,
 		c.specGateBypass,
+		c.kvTierHits,
+		c.kvHydrateSeconds,
+		c.kvOffloadBytes,
+		c.kvAdmissionDrops,
 	)
 	return c
 }
@@ -127,4 +154,36 @@ func (c *Collector) ObserveSpecGate(sessionBucket string, alpha float64, bypasse
 	if bypassed && reason != "" {
 		c.specGateBypass.WithLabelValues(c.mode, reason).Inc()
 	}
+}
+
+// ObserveKVTierHit increments the KV tier hit counter (gpu_slot, cpu_pool, miss).
+func (c *Collector) ObserveKVTierHit(tier string) {
+	if c == nil || tier == "" {
+		return
+	}
+	c.kvTierHits.WithLabelValues(c.mode, tier).Inc()
+}
+
+// ObserveKVHydrate records Tier-2 KV hydration duration in seconds.
+func (c *Collector) ObserveKVHydrate(tier string, seconds float64) {
+	if c == nil || seconds < 0 {
+		return
+	}
+	c.kvHydrateSeconds.WithLabelValues(c.mode, tier).Observe(seconds)
+}
+
+// ObserveKVOffload records bytes offloaded to a Tier-2 backend.
+func (c *Collector) ObserveKVOffload(backend string, bytes int64) {
+	if c == nil || bytes <= 0 {
+		return
+	}
+	c.kvOffloadBytes.WithLabelValues(c.mode, backend).Add(float64(bytes))
+}
+
+// ObserveKVAdmissionDrop increments the backpressure drop counter ("pressure" / "budget").
+func (c *Collector) ObserveKVAdmissionDrop(reason string) {
+	if c == nil || reason == "" {
+		return
+	}
+	c.kvAdmissionDrops.WithLabelValues(c.mode, reason).Inc()
 }

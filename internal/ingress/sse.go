@@ -18,6 +18,8 @@ type StreamStats struct {
 	TotalLatency time.Duration
 	OutputTokens int
 	SawDone      bool
+	Drafted      int
+	Accepted     int
 }
 
 type sseChunk struct {
@@ -27,6 +29,10 @@ type sseChunk struct {
 			ReasoningContent string `json:"reasoning_content"`
 		} `json:"delta"`
 	} `json:"choices"`
+	Timings struct {
+		DraftN         int `json:"draft_n"`
+		DraftNAccepted int `json:"draft_n_accepted"`
+	} `json:"timings"`
 }
 
 // StreamSSE forwards an upstream SSE response body to w line-by-line without buffering,
@@ -58,13 +64,20 @@ func StreamSSE(w http.ResponseWriter, body io.Reader, tStart time.Time) (StreamS
 				payload := strings.TrimSpace(string(trimmed[len("data:"):]))
 				if payload == "[DONE]" {
 					stats.SawDone = true
-				} else if hasTokenDelta(payload) {
-					stats.OutputTokens++
-					if !hasFirst {
-						tFirst = now
-						hasFirst = true
+				} else {
+					hasTok, drafted, accepted := parseSSEPayload(payload)
+					if drafted > 0 {
+						stats.Drafted = drafted
+						stats.Accepted = accepted
 					}
-					tLast = now
+					if hasTok {
+						stats.OutputTokens++
+						if !hasFirst {
+							tFirst = now
+							hasFirst = true
+						}
+						tLast = now
+					}
 				}
 			}
 		}
@@ -93,18 +106,19 @@ func finalizeTimings(stats *StreamStats, tStart, tFirst, tLast time.Time, hasFir
 	}
 }
 
-func hasTokenDelta(payload string) bool {
+func parseSSEPayload(payload string) (hasToken bool, drafted, accepted int) {
 	if payload == "" || !strings.HasPrefix(payload, "{") {
-		return false
+		return false, 0, 0
 	}
 	var chunk sseChunk
 	if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
-		return false
+		return false, 0, 0
 	}
 	for _, ch := range chunk.Choices {
 		if ch.Delta.Content != "" || ch.Delta.ReasoningContent != "" {
-			return true
+			hasToken = true
+			break
 		}
 	}
-	return false
+	return hasToken, chunk.Timings.DraftN, chunk.Timings.DraftNAccepted
 }

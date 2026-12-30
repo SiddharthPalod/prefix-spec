@@ -109,11 +109,17 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		h.router.ReportOutcome(sessionID, workerURL, ttftMs, tpotMs, decision.MatchedTokens)
 	}()
 
+	forwardBody := rawBody
+	if sr, ok := h.router.(router.SpecReporter); ok {
+		_ = sr
+		forwardBody = injectDraftK(rawBody, decision.DraftK)
+	}
+
 	upstreamReq, err := http.NewRequestWithContext(
 		r.Context(),
 		http.MethodPost,
 		workerURL+"/v1/chat/completions",
-		bytes.NewReader(rawBody),
+		bytes.NewReader(forwardBody),
 	)
 	if err != nil {
 		h.metrics.ObserveStream(workerURL, "error", 0, 0, 0)
@@ -172,6 +178,24 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	ttftMs = ttftSec * 1000
 	tpotMs = tpotSec * 1000
 	h.metrics.ObserveStream(workerURL, status, ttftSec, tpotSec, stats.OutputTokens)
+	if stats.Drafted > 0 {
+		if sr, ok := h.router.(router.SpecReporter); ok {
+			sr.RecordSpecOutcome(sessionID, stats.Accepted, stats.Drafted)
+		}
+	}
+}
+
+func injectDraftK(rawBody []byte, draftK int) []byte {
+	var obj map[string]any
+	if err := json.Unmarshal(rawBody, &obj); err != nil || obj == nil {
+		return rawBody
+	}
+	obj["n_draft"] = draftK
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return rawBody
+	}
+	return out
 }
 
 func buildPromptPreview(meta chatRequestMeta) string {

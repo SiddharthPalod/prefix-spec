@@ -43,6 +43,10 @@ type Config struct {
 	Lambda             float64
 	BlockSize          int
 	MaxDraftK          int
+	Beta2              float64
+	Gamma              float64
+	KVBudgetMB         int64
+	MaxHydrates        int
 }
 
 // Default returns baseline configuration values suitable for local or Colab execution.
@@ -62,6 +66,10 @@ func Default() Config {
 		Lambda:             0.5,
 		BlockSize:          16,
 		MaxDraftK:          6,
+		Beta2:              0.7,
+		Gamma:              0.3,
+		KVBudgetMB:         4096,
+		MaxHydrates:        2,
 	}
 }
 

@@ -16,3 +16,9 @@ type Router interface {
 	Select(ctx context.Context, sessionID string, prompt string) (RouteDecision, error)
 	ReportOutcome(sessionID, workerID string, ttftMs float64, tpotMs float64, hitTokens int)
 }
+
+// SpecReporter is optionally implemented by routers that adapt speculative decoding
+// using per-stream draft/acceptance telemetry from llama-server.
+type SpecReporter interface {
+	RecordSpecOutcome(sessionID string, accepted, drafted int)
+}

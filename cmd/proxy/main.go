@@ -14,6 +14,7 @@ import (
 
 	"github.com/SiddharthPalod/prefix-spec/internal/config"
 	"github.com/SiddharthPalod/prefix-spec/internal/ingress"
+	"github.com/SiddharthPalod/prefix-spec/internal/kvpool"
 	"github.com/SiddharthPalod/prefix-spec/internal/metrics"
 	"github.com/SiddharthPalod/prefix-spec/internal/router"
 	"github.com/SiddharthPalod/prefix-spec/internal/worker"
@@ -34,8 +35,12 @@ func main() {
 	scrapeSlotsFlag := flag.Bool("scrape-slots", cfg.ScrapeSlots, "Enable periodic /slots polling on workers")
 	betaFlag := flag.Float64("beta", cfg.Beta, "L2 prefix-match weight")
 	lambdaFlag := flag.Float64("lambda", cfg.Lambda, "L2 queue-depth penalty weight")
-	blockSizeFlag := flag.Int("block-size", cfg.BlockSize, "L2 radix prefix block size in tokens")
-	maxDraftKFlag := flag.Int("max-draft-k", cfg.MaxDraftK, "L2 adaptive speculation max DraftK")
+	blockSizeFlag := flag.Int("block-size", cfg.BlockSize, "L2/L3 radix prefix block size in tokens")
+	maxDraftKFlag := flag.Int("max-draft-k", cfg.MaxDraftK, "L2/L3 adaptive speculation max DraftK")
+	beta2Flag := flag.Float64("beta2", cfg.Beta2, "L3 Tier-2 CPU/shared pool hit weight")
+	gammaFlag := flag.Float64("gamma", cfg.Gamma, "L3 Tier-2 hydration penalty weight")
+	kvBudgetMBFlag := flag.Int64("kv-budget-mb", cfg.KVBudgetMB, "L3 Tier-2 CPU offload budget in MB")
+	maxHydratesFlag := flag.Int("max-hydrates", cfg.MaxHydrates, "L3 max concurrent Tier-2 hydrations")
 	flag.Parse()
 
 	cfg.Mode = config.Mode(strings.ToLower(strings.TrimSpace(*modeFlag)))
@@ -50,6 +55,10 @@ func main() {
 	cfg.Lambda = *lambdaFlag
 	cfg.BlockSize = *blockSizeFlag
 	cfg.MaxDraftK = *maxDraftKFlag
+	cfg.Beta2 = *beta2Flag
+	cfg.Gamma = *gammaFlag
+	cfg.KVBudgetMB = *kvBudgetMBFlag
+	cfg.MaxHydrates = *maxHydratesFlag
 
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("invalid configuration: %v", err)
@@ -130,8 +139,20 @@ func buildRouter(cfg config.Config, pool *worker.Pool, collector *metrics.Collec
 		l2Cfg.BlockSize = cfg.BlockSize
 		l2Cfg.Spec.MaxDraftK = cfg.MaxDraftK
 		return router.NewL2Radix(pool, l2Cfg, collector), nil
+	case config.ModeL3:
+		l3Cfg := router.DefaultL3Config()
+		l3Cfg.Beta1 = cfg.Beta
+		l3Cfg.Beta2 = cfg.Beta2
+		l3Cfg.Lambda = cfg.Lambda
+		l3Cfg.Gamma = cfg.Gamma
+		l3Cfg.BlockSize = cfg.BlockSize
+		l3Cfg.Spec.MaxDraftK = cfg.MaxDraftK
+		l3Cfg.Policy.MaxCPUBudgetBytes = cfg.KVBudgetMB << 20
+		l3Cfg.Policy.MaxConcurrentHydrates = cfg.MaxHydrates
+		backend := kvpool.NewLlamaSlotBackend(10 * time.Second)
+		return router.NewL3Tiered(pool, l3Cfg, backend, collector), nil
 	default:
-		return nil, fmt.Errorf("mode %q is not yet implemented (supported: l1, l2)", cfg.Mode)
+		return nil, fmt.Errorf("mode %q is not yet implemented (supported: l1, l2, l3)", cfg.Mode)
 	}
 }
 

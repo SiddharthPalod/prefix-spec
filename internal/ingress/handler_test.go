@@ -162,6 +162,66 @@ func (tr *trackingRouter) ReportOutcome(_, _ string, _, _ float64, _ int) {
 	tr.reports.Add(1)
 }
 
+type specTrackingRouter struct {
+	trackingRouter
+	draftK   int
+	accepted atomic.Int64
+	drafted  atomic.Int64
+}
+
+func (sr *specTrackingRouter) Select(_ context.Context, _, _ string) (router.RouteDecision, error) {
+	sr.selects.Add(1)
+	return router.RouteDecision{TargetWorker: sr.worker, EnableSpec: true, DraftK: sr.draftK}, nil
+}
+
+func (sr *specTrackingRouter) RecordSpecOutcome(_ string, accepted, drafted int) {
+	sr.accepted.Add(int64(accepted))
+	sr.drafted.Add(int64(drafted))
+}
+
+func TestHandlerInjectsNDraftAndParsesLlamaTimings(t *testing.T) {
+	var sawNDraft bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"n_draft":5`) {
+			sawNDraft = true
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{}}],\"timings\":{\"draft_n\":10,\"draft_n_accepted\":8}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	pool := worker.NewPool([]string{srv.URL}, time.Second)
+	reg := prometheus.NewRegistry()
+	sr := &specTrackingRouter{trackingRouter: trackingRouter{worker: srv.URL}, draftK: 5}
+	h := NewHandler(sr, pool, metrics.NewCollector(reg, "l3"), 5*time.Second)
+
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	proxySrv := httptest.NewServer(mux)
+	defer proxySrv.Close()
+
+	resp, err := http.Post(proxySrv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	if !sawNDraft {
+		t.Fatal("expected proxy to inject n_draft:5 for SpecReporter router")
+	}
+	if sr.accepted.Load() != 8 || sr.drafted.Load() != 10 {
+		t.Fatalf("expected accepted=8 drafted=10, got %d/%d", sr.accepted.Load(), sr.drafted.Load())
+	}
+}
+
 func TestHandlerNonSSEAndErrorsAlwaysReportOutcome(t *testing.T) {
 	errWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
