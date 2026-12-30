@@ -128,6 +128,57 @@ func (idx *Index) DemoteWorker(workerID string) {
 	}
 }
 
+// DemotePrefix demotes a single prefixHash from TierHotGPU on workerID to TierCPU
+// when evicted from the worker's hot GPU slot cache.
+func (idx *Index) DemotePrefix(prefixHash uint64, workerID string) {
+	if prefixHash == 0 || workerID == "" {
+		return
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if e, ok := idx.entries[prefixHash]; ok && e.WorkerID == workerID && e.Tier == TierHotGPU {
+		e.Tier = TierCPU
+		e.WorkerID = ""
+	}
+}
+
+// MarkOffloaded records the persisted Tier-2 artifact size for prefixHash without
+// demoting an entry that is still hot on workerID.
+func (idx *Index) MarkOffloaded(prefixHash uint64, workerID, artifact string, sizeBytes int64, lease time.Duration) {
+	if prefixHash == 0 || sizeBytes <= 0 {
+		return
+	}
+	if artifact == "" {
+		artifact = fmt.Sprintf("kv_%x.bin", prefixHash)
+	}
+	now := time.Now()
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if e, ok := idx.entries[prefixHash]; ok {
+		e.ArtifactName = artifact
+		e.SizeBytes = sizeBytes
+		e.LastUsed = now
+		if lease > 0 {
+			e.PinnedUntil = now.Add(lease)
+		}
+		idx.lru.MoveToFront(e.lruElem)
+		return
+	}
+	e := &Entry{
+		PrefixHash:   prefixHash,
+		Tier:         TierCPU,
+		ArtifactName: artifact,
+		SizeBytes:    sizeBytes,
+		LastUsed:     now,
+	}
+	if lease > 0 {
+		e.PinnedUntil = now.Add(lease)
+	}
+	e.lruElem = idx.lru.PushFront(e)
+	idx.entries[prefixHash] = e
+	idx.evictExcessLocked(now)
+}
+
 // Len returns the number of entries currently tracked.
 func (idx *Index) Len() int {
 	idx.mu.RLock()

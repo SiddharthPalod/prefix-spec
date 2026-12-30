@@ -14,32 +14,44 @@ import (
 
 // L3Config tunes tiered KV-cache scoring, hydration penalty, and admission caps.
 type L3Config struct {
-	Beta1      float64
-	Beta2      float64
-	Lambda     float64
-	Gamma      float64
-	BlockSize  int
-	MaxNodes   int
-	PrefixTTL  time.Duration
-	QueueScale float64
-	Policy     kvpool.PolicyConfig
-	Spec       spec.Config
+	Beta1       float64
+	Beta2       float64
+	Lambda      float64
+	Gamma       float64
+	BlockSize   int
+	MaxNodes    int
+	WorkerSlots int
+	PrefixTTL   time.Duration
+	QueueScale  float64
+	Policy      kvpool.PolicyConfig
+	Spec        spec.Config
 }
 
 // DefaultL3Config returns Phase 3 tiered-KV defaults.
 func DefaultL3Config() L3Config {
 	return L3Config{
-		Beta1:      1.0,
-		Beta2:      0.7,
-		Lambda:     0.5,
-		Gamma:      0.3,
-		BlockSize:  radix.DefaultBlockSize,
-		MaxNodes:   8192,
-		PrefixTTL:  10 * time.Minute,
-		QueueScale: 4.0,
-		Policy:     kvpool.DefaultPolicyConfig(),
-		Spec:       spec.DefaultConfig(),
+		Beta1:       1.0,
+		Beta2:       0.7,
+		Lambda:      0.5,
+		Gamma:       0.3,
+		BlockSize:   radix.DefaultBlockSize,
+		MaxNodes:    8192,
+		WorkerSlots: 2,
+		PrefixTTL:   10 * time.Minute,
+		QueueScale:  4.0,
+		Policy:      kvpool.DefaultPolicyConfig(),
+		Spec:        spec.DefaultConfig(),
 	}
+}
+
+type slotRecord struct {
+	topHash uint64
+	hashes  []uint64
+}
+
+type sessionState struct {
+	topHash     uint64
+	skipOffload bool
 }
 
 // L3Tiered implements tier-aware routing across Tier-1 hot GPU slots, Tier-2 CPU/shared
@@ -56,7 +68,8 @@ type L3Tiered struct {
 	tracker   *inflightTracker
 
 	mu          sync.Mutex
-	lastSession map[string]uint64
+	lastSession map[string]sessionState
+	workerSlots map[string][]slotRecord // MRU-ordered hot prefixes per worker
 }
 
 // NewL3Tiered constructs an L3Tiered router. backend and collector may be nil in unit tests.
@@ -80,6 +93,9 @@ func NewL3Tiered(pool WorkerProvider, cfg L3Config, backend kvpool.Backend, coll
 	if cfg.MaxNodes <= 0 {
 		cfg.MaxNodes = def.MaxNodes
 	}
+	if cfg.WorkerSlots <= 0 {
+		cfg.WorkerSlots = def.WorkerSlots
+	}
 	if cfg.PrefixTTL <= 0 {
 		cfg.PrefixTTL = def.PrefixTTL
 	}
@@ -97,7 +113,8 @@ func NewL3Tiered(pool WorkerProvider, cfg L3Config, backend kvpool.Backend, coll
 		metrics:     collector,
 		cfg:         cfg,
 		tracker:     newInflightTracker(cfg.QueueScale),
-		lastSession: make(map[string]uint64),
+		lastSession: make(map[string]sessionState),
+		workerSlots: make(map[string][]slotRecord),
 	}
 }
 
@@ -120,7 +137,7 @@ func (r *L3Tiered) Select(ctx context.Context, sessionID string, prompt string) 
 	poolEntry, poolMatched := r.index.Lookup(hashes)
 
 	tier2Ratio := 0.0
-	if totalBlocks > 0 && poolMatched > 0 && poolEntry.Tier == kvpool.TierCPU {
+	if totalBlocks > 0 && poolMatched > 0 && poolEntry.Tier == kvpool.TierCPU && poolEntry.SizeBytes > 0 {
 		tier2Ratio = float64(poolMatched) / float64(totalBlocks)
 	}
 
@@ -141,19 +158,27 @@ func (r *L3Tiered) Select(ctx context.Context, sessionID string, prompt string) 
 	tier := kvpool.TierMiss
 	if hotMatched > 0 {
 		tier = kvpool.TierHotGPU
-	} else if poolMatched > 0 && poolEntry.Tier == kvpool.TierCPU {
+	} else if poolMatched > 0 && poolEntry.Tier == kvpool.TierCPU && poolEntry.SizeBytes > 0 {
 		tier = kvpool.TierCPU
 		matchedBlocks = poolMatched
 		r.tryHydrate(ctx, bestWorker, poolEntry)
 	}
 
 	if totalBlocks > 0 {
-		topHash := hashes[totalBlocks-1]
-		r.tree.Insert(hashes, bestWorker)
-		r.index.Upsert(topHash, kvpool.TierHotGPU, bestWorker, fmt.Sprintf("kv_%x.bin", topHash), 0, r.admission.Lease())
+		// Key the KV index on the last complete block when available so appending
+		// follow-up tokens to a partial trailing block still hits the saved prefix.
+		anchorHash := hashes[totalBlocks-1]
+		if totalBlocks >= 2 {
+			anchorHash = hashes[totalBlocks-2]
+		}
+		alreadyOffloaded := poolMatched > 0 && poolEntry.SizeBytes > 0 && poolMatched*10 >= totalBlocks*9
+		r.recordHotPrefix(bestWorker, hashes, anchorHash)
 		if sessionID != "" {
 			r.mu.Lock()
-			r.lastSession[sessionID] = topHash
+			r.lastSession[sessionID] = sessionState{
+				topHash:     anchorHash,
+				skipOffload: alreadyOffloaded,
+			}
 			r.mu.Unlock()
 		}
 	}
@@ -201,6 +226,51 @@ func (r *L3Tiered) tryHydrate(ctx context.Context, workerURL string, entry kvpoo
 	}
 }
 
+func (r *L3Tiered) recordHotPrefix(workerID string, hashes []uint64, topHash uint64) {
+	r.tree.Insert(hashes, workerID)
+	r.index.Upsert(topHash, kvpool.TierHotGPU, workerID, fmt.Sprintf("kv_%x.bin", topHash), 0, r.admission.Lease())
+
+	if r.cfg.WorkerSlots <= 0 || len(hashes) == 0 {
+		return
+	}
+
+	var evicted []slotRecord
+	var remaining []slotRecord
+
+	r.mu.Lock()
+	slots := r.workerSlots[workerID]
+	foundIdx := -1
+	for i, s := range slots {
+		if len(s.hashes) > 0 && s.hashes[0] == hashes[0] {
+			foundIdx = i
+			break
+		}
+	}
+	rec := slotRecord{topHash: topHash, hashes: append([]uint64(nil), hashes...)}
+	if foundIdx >= 0 {
+		slots = append(slots[:foundIdx], slots[foundIdx+1:]...)
+	}
+	slots = append([]slotRecord{rec}, slots...)
+	if len(slots) > r.cfg.WorkerSlots {
+		evicted = append(evicted, slots[r.cfg.WorkerSlots:]...)
+		slots = slots[:r.cfg.WorkerSlots]
+	}
+	r.workerSlots[workerID] = slots
+	if len(evicted) > 0 {
+		remaining = append(remaining, slots...)
+	}
+	r.mu.Unlock()
+
+	for _, ev := range evicted {
+		r.tree.RemoveWorkerPrefix(ev.hashes, workerID)
+		r.index.DemotePrefix(ev.topHash, workerID)
+	}
+	// Re-apply remaining active slots in case an evicted prefix shared leading blocks.
+	for _, rem := range remaining {
+		r.tree.Insert(rem.hashes, workerID)
+	}
+}
+
 // ReportOutcome releases the inflight slot and triggers best-effort Tier-2 offload for the session prefix.
 func (r *L3Tiered) ReportOutcome(sessionID string, workerID string, _ float64, _ float64, _ int) {
 	r.tracker.release(workerID)
@@ -209,13 +279,13 @@ func (r *L3Tiered) ReportOutcome(sessionID string, workerID string, _ float64, _
 	}
 
 	r.mu.Lock()
-	topHash, ok := r.lastSession[sessionID]
+	state, ok := r.lastSession[sessionID]
 	r.mu.Unlock()
-	if !ok || topHash == 0 {
+	if !ok || state.topHash == 0 || state.skipOffload {
 		return
 	}
 
-	artifact := fmt.Sprintf("kv_%x.bin", topHash)
+	artifact := fmt.Sprintf("kv_%x.bin", state.topHash)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -224,7 +294,7 @@ func (r *L3Tiered) ReportOutcome(sessionID string, workerID string, _ float64, _
 			return
 		}
 		if r.admission.TryReserveOffload(savedBytes) {
-			r.index.Upsert(topHash, kvpool.TierCPU, "", artifact, savedBytes, r.admission.Lease())
+			r.index.MarkOffloaded(state.topHash, workerID, artifact, savedBytes, r.admission.Lease())
 			if r.metrics != nil {
 				r.metrics.ObserveKVOffload(r.backend.Name(), savedBytes)
 			}
@@ -237,6 +307,9 @@ func (r *L3Tiered) ReportOutcome(sessionID string, workerID string, _ float64, _
 // DemoteWorker marks a failed/restarted worker's hot GPU prefixes as Tier-2 CPU-backed
 // so subsequent turns can hydrate onto healthy workers.
 func (r *L3Tiered) DemoteWorker(workerID string) {
+	r.mu.Lock()
+	delete(r.workerSlots, workerID)
+	r.mu.Unlock()
 	r.tree.RemoveWorker(workerID)
 	r.index.DemoteWorker(workerID)
 }

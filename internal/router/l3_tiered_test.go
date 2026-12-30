@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,4 +97,65 @@ func TestL3TieredEdgeCasesAndNilBackend(t *testing.T) {
 		t.Fatalf("unexpected nil-backend decision: %+v err=%v", d, err)
 	}
 	r.ReportOutcome("s1", d.TargetWorker, 10, 5, d.MatchedTokens)
+}
+
+func TestL3TieredSlotEvictionTriggersCPUHydrationAndSkipsRedundantOffload(t *testing.T) {
+	pool := stubWorkerProvider{workers: []string{"w1"}}
+	backend := &stubBackend{}
+
+	cfg := DefaultL3Config()
+	cfg.BlockSize = 4
+	cfg.WorkerSlots = 1
+	r := NewL3Tiered(pool, cfg, backend, nil)
+
+	ctx := context.Background()
+	p1 := "alpha " + strings.Repeat("shared workspace context ", 20)
+	p2 := "beta " + strings.Repeat("different codebase context ", 20)
+
+	// Turn 1 (p1): cold miss -> offloads once
+	d1, err := r.Select(ctx, "s1", p1)
+	if err != nil {
+		t.Fatalf("p1 turn 1 error: %v", err)
+	}
+	r.ReportOutcome("s1", d1.TargetWorker, 100, 10, d1.MatchedTokens)
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && backend.offloads.Load() < 1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if backend.offloads.Load() != 1 {
+		t.Fatalf("expected 1 offload after p1 turn 1, got %d", backend.offloads.Load())
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	// Turn 2 (p1 + short follow-up): >= 90% already offloaded -> skips redundant offload
+	d1b, err := r.Select(ctx, "s1", p1+" ok")
+	if err != nil {
+		t.Fatalf("p1 turn 2 error: %v", err)
+	}
+	r.ReportOutcome("s1", d1b.TargetWorker, 20, 10, d1b.MatchedTokens)
+	time.Sleep(50 * time.Millisecond)
+	if backend.offloads.Load() != 1 {
+		t.Fatalf("expected redundant offload to be skipped, got %d offloads", backend.offloads.Load())
+	}
+
+	// Distinct prefix p2 evicts p1 from the single GPU slot (WorkerSlots=1)
+	d2, err := r.Select(ctx, "s2", p2)
+	if err != nil {
+		t.Fatalf("p2 turn 1 error: %v", err)
+	}
+	r.ReportOutcome("s2", d2.TargetWorker, 100, 10, d2.MatchedTokens)
+
+	// Returning to p1 should now hit TierCPU and hydrate via backend.Stage
+	d3, err := r.Select(ctx, "s1", p1)
+	if err != nil {
+		t.Fatalf("p1 reload error: %v", err)
+	}
+	if d3.MatchedTokens == 0 {
+		t.Fatalf("expected TierCPU MatchedTokens > 0 after slot eviction")
+	}
+	if backend.staged.Load() == 0 {
+		t.Fatalf("expected backend.Stage to hydrate evicted prefix from TierCPU")
+	}
+	r.ReportOutcome("s1", d3.TargetWorker, 30, 10, d3.MatchedTokens)
 }

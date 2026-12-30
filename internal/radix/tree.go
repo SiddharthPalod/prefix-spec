@@ -126,6 +126,27 @@ func (t *Tree) RemoveWorker(workerID string) {
 	}
 }
 
+// RemoveWorkerPrefix removes workerID affinity along hashes and any orphaned
+// descendant turns under the same leading block.
+func (t *Tree) RemoveWorkerPrefix(hashes []uint64, workerID string) {
+	if len(hashes) == 0 || workerID == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if rootChild, ok := t.root.children[hashes[0]]; ok {
+		t.removeWorkerSubtreeLocked(rootChild, workerID)
+	}
+}
+
+func (t *Tree) removeWorkerSubtreeLocked(n *node, workerID string) {
+	delete(n.workers, workerID)
+	for _, child := range n.children {
+		t.removeWorkerSubtreeLocked(child, workerID)
+	}
+}
+
 // Len returns the number of prefix nodes currently stored in the tree.
 func (t *Tree) Len() int {
 	t.mu.RLock()

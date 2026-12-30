@@ -25,3 +25,8 @@ docs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Rendered video binaries
+*.mp4
+*.mp3
+*.webm
