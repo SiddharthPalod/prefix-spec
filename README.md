@@ -2,31 +2,46 @@
 
 Switchable L7 LLM inference proxy (`--mode=l1|l2|l3|l4`) written in Go with real-time Prometheus observability and a reproducible multi-turn agent benchmark harness.
 
-## Phase 1 (`--mode=l1`)
+## Phase Tracker
 
-- **OpenAI-compatible SSE streaming proxy** (`POST /v1/chat/completions`, `GET /healthz`, `GET /metrics`)
-- **Stateless atomic round-robin router** (`internal/router/l1_naive.go`) behind a locked `Router` interface for Phases 2–4
-- **Zero-buffer SSE scanner** (`internal/ingress/sse.go`) measuring TTFT, TPOT, output tokens, and client cancellation
-- **Worker health & slot polling** (`internal/worker/`)
-- **Benchmark harness** (`bench/gen_traces.py`, `bench/run_bench.go`)
+| Phase | Mode | Description | Status | Summary |
+| --- | --- | --- | --- | --- |
+| Phase 1 | `l1` | Shared OpenAI HTTP/SSE proxy, atomic round-robin router, Prometheus metrics, & benchmark harness | Complete | [bench/p1_summary.md](bench/p1_summary.md) |
+| Phase 2 | `l2` | Compressed radix-tree prefix routing + load-aware scoring + adaptive speculative decoding gate ($\alpha$ threshold) | Planned | — |
+| Phase 3 | `l3` | Tiered KV-cache global block-hash index + CPU/shared-pool offload (`vLLM + LMCache` / `llama.cpp` slots) | Planned | — |
+| Phase 4 | `l4` | Disaggregated Prefill/Decode (`P -> KV handoff -> D`) with `kv_transfer_ms` profiling | Planned | — |
 
 ## Quick Start (Local Verification)
 
 ```bash
 go test ./...
 go build -o prefix-spec ./cmd/proxy
-python bench/gen_traces.py --sessions 20 --turns 5 --output bench/traces.jsonl
+python bench/gen_traces.py --sessions 8 --turns 5 --output bench/traces.jsonl
 ```
 
-## Running in Google Colab (Free T4 GPU)
+## Running in Google Colab
 
 ```bash
-# 1. Start 2 llama-server workers bound to 127.0.0.1 (pass -fit off, -c 4096, --slots, --metrics)
-# 2. Build & start proxy
+# 1. Build proxy
 go build -o prefix-spec ./cmd/proxy
-./prefix-spec --mode=l1 --workers=http://127.0.0.1:8081,http://127.0.0.1:8082 --listen=:8000 &
+
+# 2. Start proxy (use --health-path=/ for Ollama or default /health for llama-server)
+nohup ./prefix-spec \
+  --mode=l1 \
+  --workers=http://127.0.0.1:11434,http://127.0.0.1:11435 \
+  --health-path=/ \
+  --request-timeout=5m \
+  --listen=:8000 > /content/proxy.log 2>&1 &
 
 # 3. Generate traces & run benchmark
-python3 bench/gen_traces.py --sessions 20 --turns 5 --output bench/traces.jsonl
-go run ./bench/run_bench.go --proxy http://127.0.0.1:8000 --traces bench/traces.jsonl --mode l1 --out-csv bench/results_l1.csv
+python3 bench/gen_traces.py --sessions 8 --turns 5 --prefix-words 1300 --max-tokens 32 --output bench/traces.jsonl
+go run ./bench/run_bench.go \
+  --proxy http://127.0.0.1:8000 \
+  --traces bench/traces.jsonl \
+  --mode l1 \
+  --model qwen2.5:0.5b-instruct \
+  --concurrency 2 \
+  --timeout 5m \
+  --out-csv bench/results_l1.csv \
+  --out-md bench/results_l1.md
 ```

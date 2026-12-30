@@ -10,10 +10,13 @@ models/
 *.gguf
 *.bin
 
-# Benchmark outputs (keep committed baselines explicitly if needed)
+# Benchmark outputs (keep raw traces/CSVs ignored; commit concise bench/p*_summary.md)
 bench/traces.jsonl
 bench/results_*.csv
 bench/results_*.md
+
+# Internal planning & constraint docs
+docs/
 
 # OS / Editor
 .DS_Store
