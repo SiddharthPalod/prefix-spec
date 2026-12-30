@@ -11,7 +11,7 @@ Switchable L7 LLM inference proxy (`--mode=l1|l2|l3|l4`) written in Go with real
 | Phase 3 | `l3` | Tiered KV-cache global block-hash index + CPU/shared-pool offload (`llama.cpp` `/dev/shm` slots / `LMCache`) | Complete | [bench/p3_summary.md](bench/p3_summary.md) ([12k Study](bench/p3_12k_cache_study.md)) |
 | Phase 4 | `l4` | Disaggregated Prefill/Decode (`P -> KV handoff -> D`) with `kv_transfer_ms` profiling | Planned | — |
 
-> **Architectural Progression:** `p0` (1 worker) hits a scaling wall beyond 1 GPU and evicts KV caches when distinct prefixes exceed VRAM. `l1` (round-robin) adds multi-worker scaling but thrashes KV prefixes (`p95 TTFT` 2.59× worse on 3B). `l2` (radix + queue scoring) eliminates `l1`'s cache thrashing (`p95 TTFT` 2.83× faster than `l1`). `l3` solves VRAM-capacity eviction via CPU/shared KV offload, and `l4` isolates long prefills from active decode streams.
+> **Architectural Progression:** `p0` (1 worker) hits a scaling wall beyond 1 GPU and evicts KV caches when distinct prefixes exceed VRAM. `l1` (round-robin) adds multi-worker scaling but thrashes KV prefixes (`p95 TTFT` 2.59× worse on 3B). `l2` (radix + queue scoring) eliminates `l1`'s cache thrashing (`p95 TTFT` 2.83× faster than `l1`). `l3` (slot-LRU + tiered KV) beats `p0` by 3.29× (`28.0s` vs `92.1s`) and `l2` by 1.60× on 2× T4 GPUs under heavy 10-prefix overflow, and `l4` isolates long prefills from active decode streams.
 
 ## Quick Start (Local Verification)
 

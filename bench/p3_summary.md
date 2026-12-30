@@ -3,7 +3,31 @@
 > [!NOTE]
 > See [bench/p3_12k_cache_study.md](p3_12k_cache_study.md) for the separate **12k-Context Cache Study** (where `p0` breaks on TTFT/throughput and `l2` wins when active prefixes fit in VRAM).
 
-## 1. Primary Showcase — High-Reuse 6-Prefix Overflow (`l3` Wins Overall)
+## 1. 2× T4 GPU Heavy Overflow (`l3` Wins Overall — 3.29× Faster than `p0`, 1.60× Faster than `l2`)
+
+- **Hardware:** Kaggle **2× NVIDIA T4 GPUs** (`CUDA_VISIBLE_DEVICES=0` on `:8081`, `CUDA_VISIBLE_DEVICES=1` on `:8082`) + `/dev/shm/kv_slots` (`tmpfs`)
+- **Backend:** 2× `llama-server` (`build 13842`, `-c 16384 --parallel 2 -ngl 99 -fit off --slots --metrics --slot-save-path /dev/shm/kv_slots`)
+- **Models:** `Qwen2.5-Coder-3B-Instruct-GGUF` (`Q4_K_M`) + `Qwen2.5-0.5B-Instruct-GGUF` (`Q4_K_M`, `-md` speculative draft)
+- **Trace:** 20 agent sessions × 5 sequential turns (`100` requests, warmed), **10 distinct ~6,000-token prefixes** (`--prefix-words 4500`, `--distinct-prefixes 10 > 4` total VRAM slots), `--max-tokens 32`, `--concurrency 6`
+
+| Mode | Requests (OK/Err) | p50 TTFT (ms) | p95 TTFT (ms) | p50 TPOT (ms) | p95 TPOT (ms) | Throughput (tok/s) | Wall (s) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `p0` (1 T4 GPU direct) | 100 / 0 | 2436.16 | 12835.87 | 28.00 | 140.34 | 31.93 | 92.14 |
+| `l1` (2 T4 GPUs round-robin) | 100 / 0 | **741.99** | 11858.35 | **20.58** | 137.90 | 42.02 | 69.89 |
+| `l2` (2 T4 GPUs radix) | 100 / 0 | 964.99 | 5215.88 | 25.86 | **30.10** | 66.47 | 44.74 |
+| **`l3` (2 T4 GPUs slot-LRU + tiered KV)** | **100 / 0** | 779.92 | **1283.31** | 26.90 | 30.29 | **105.67** | **28.00** |
+
+![Phase 3 2-GPU Heavy Comparison](plots/p3_2gpu_comparison.png)
+
+![Phase 3 2-GPU L3 TTFT per Turn](plots/p3_2gpu_l3_ttft.png)
+
+### Key Wins (2× T4 GPUs)
+- **`l3` crushes every mode on tail TTFT, throughput, and wall time:** `28.00s` wall time (**3.29× faster than `p0`**, **2.50× faster than `l1`**, **1.60× faster than `l2`**), **105.67 tok/s** (**3.31× `p0`**), and **1,283.31 ms p95 TTFT** (**10.0× lower than `p0`**, **4.06× lower than `l2`**).
+- **Why per-worker slot-LRU tracking mattered:** Tracking `WorkerSlots = 2` per worker evicts stale radix affinity when `llama-server` LRU-evicts a GPU slot, preventing `l2`-style over-routing onto an overloaded worker (`52 / 48` request balance across GPU 0 and GPU 1) while offload deduplication avoids redundant `/slots?action=save` calls.
+
+---
+
+## 2. Single-GPU T4 Showcase — High-Reuse 6-Prefix Overflow (`l3` Wins Overall)
 
 - **Hardware:** Google Colab T4 GPU (16 GB VRAM) + `/dev/shm/kv_slots` (`tmpfs`)
 - **Backend:** 2× `llama-server` (`build 13842`, `-c 8192 --parallel 2 -ngl 99 -fit off --slots --metrics --slot-save-path /dev/shm/kv_slots`)
@@ -26,7 +50,7 @@
 
 ---
 
-## 2. High-Concurrency Burst Cliff (20 Sessions × 5 Turns, 10 Prefixes, Concurrency 8)
+## 3. Single-GPU T4 High-Concurrency Burst Cliff (20 Sessions × 5 Turns, 10 Prefixes, Concurrency 8)
 
 | Mode | Requests (OK/Err) | p50 TTFT (ms) | p95 TTFT (ms) | p50 TPOT (ms) | p95 TPOT (ms) | Throughput (tok/s) | Wall (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
