@@ -33,6 +33,7 @@ type Config struct {
 	ListenAddr         string
 	MetricsAddr        string
 	Workers            []string
+	HealthPath         string
 	HealthInterval     time.Duration
 	HealthTimeout      time.Duration
 	RequestTimeout     time.Duration
@@ -47,6 +48,7 @@ func Default() Config {
 		ListenAddr:         envOrDefault("PREFIXSPEC_LISTEN", ":8000"),
 		MetricsAddr:        envOrDefault("PREFIXSPEC_METRICS_ADDR", ""),
 		Workers:            ParseWorkers(envOrDefault("PREFIXSPEC_WORKERS", "http://127.0.0.1:8081,http://127.0.0.1:8082")),
+		HealthPath:         envOrDefault("PREFIXSPEC_HEALTH_PATH", "/health"),
 		HealthInterval:     5 * time.Second,
 		HealthTimeout:      2 * time.Second,
 		RequestTimeout:     120 * time.Second,

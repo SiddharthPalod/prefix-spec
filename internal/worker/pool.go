@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,17 +17,16 @@ type State struct {
 	TotalSlots  int       `json:"total_slots"`
 }
 
-// Pool tracks backend worker URLs and periodically probes their /health endpoints.
+// Pool tracks backend worker URLs and periodically probes their health endpoints.
 type Pool struct {
-	mu      sync.RWMutex
-	order   []string
-	states  map[string]*State
-	client  *http.Client
+	mu         sync.RWMutex
+	order      []string
+	states     map[string]*State
+	healthPath string
+	client     *http.Client
 }
 
-// NewPool initializes a Pool with all configured worker URLs marked healthy until probed,
-// or unhealthy? Marking them healthy initially avoids cold-start race before first probe,
-// while CheckOnce immediately validates them.
+// NewPool initializes a Pool with all configured worker URLs marked healthy until probed.
 func NewPool(urls []string, healthTimeout time.Duration) *Pool {
 	if healthTimeout <= 0 {
 		healthTimeout = 2 * time.Second
@@ -44,10 +44,23 @@ func NewPool(urls []string, healthTimeout time.Duration) *Pool {
 		}
 	}
 	return &Pool{
-		order:  order,
-		states: states,
-		client: &http.Client{Timeout: healthTimeout},
+		order:      order,
+		states:     states,
+		healthPath: "/health",
+		client:     &http.Client{Timeout: healthTimeout},
 	}
+}
+
+// SetHealthPath overrides the path probed on each worker (e.g. "/health" for llama-server, "/" for Ollama).
+func (p *Pool) SetHealthPath(path string) {
+	if path == "" {
+		path = "/health"
+	} else if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	p.mu.Lock()
+	p.healthPath = path
+	p.mu.Unlock()
 }
 
 // HealthyWorkers returns a snapshot of healthy worker URLs in deterministic order.
@@ -127,7 +140,11 @@ func (p *Pool) StartHealthLoop(ctx context.Context, interval time.Duration) {
 }
 
 func (p *Pool) probeHealth(ctx context.Context, workerURL string) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, workerURL+"/health", nil)
+	p.mu.RLock()
+	path := p.healthPath
+	p.mu.RUnlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, workerURL+path, nil)
 	if err != nil {
 		return false
 	}

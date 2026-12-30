@@ -26,6 +26,7 @@ func main() {
 
 	modeFlag := flag.String("mode", string(cfg.Mode), "Routing mode: l1|l2|l3|l4")
 	workersFlag := flag.String("workers", strings.Join(cfg.Workers, ","), "Comma-separated worker base URLs")
+	healthPathFlag := flag.String("health-path", cfg.HealthPath, "Worker health-check path (e.g. /health for llama-server, / for Ollama)")
 	listenFlag := flag.String("listen", cfg.ListenAddr, "Proxy HTTP listen address")
 	metricsPortFlag := flag.String("metrics-port", cfg.MetricsAddr, "Optional separate address/port for /metrics (e.g. :9091)")
 	healthIntervalFlag := flag.Duration("health-interval", cfg.HealthInterval, "Worker /health poll interval")
@@ -35,6 +36,7 @@ func main() {
 
 	cfg.Mode = config.Mode(strings.ToLower(strings.TrimSpace(*modeFlag)))
 	cfg.Workers = config.ParseWorkers(*workersFlag)
+	cfg.HealthPath = *healthPathFlag
 	cfg.ListenAddr = *listenFlag
 	cfg.MetricsAddr = normalizeAddr(*metricsPortFlag)
 	cfg.HealthInterval = *healthIntervalFlag
@@ -49,6 +51,7 @@ func main() {
 	defer stop()
 
 	pool := worker.NewPool(cfg.Workers, cfg.HealthTimeout)
+	pool.SetHealthPath(cfg.HealthPath)
 	go pool.StartHealthLoop(ctx, cfg.HealthInterval)
 
 	if cfg.ScrapeSlots {
