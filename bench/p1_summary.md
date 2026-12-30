@@ -29,6 +29,6 @@
 ![Phase 1 L1 GPU TTFT Sawtooth](plots/p1_gpu_ttft_sawtooth.png)
 
 ## Key Takeaways (`p0 -> l1`)
-- **Clean warm baseline established:** With both workers pre-warmed, `l1` routes cleanly across both workers (`40 / 40` OK, `6.70s` wall time, `174.06 tok/s`) and slightly lowers TTFT (`p50: 148.44 -> 125.82 ms`, `p95: 195.02 -> 172.73 ms`) because the two workers share the concurrency-2 load.
-- **Why TPOT is slightly higher on `l1` (`5.97 -> 7.40 ms`):** Both Ollama workers share a single T4 GPU, and `qwen2.5:0.5b-instruct` at `--concurrency 2` is already fast enough on 1 worker that splitting across 2 GPU processes adds minor GPU context-switch/proxy overhead.
-- **Next:** **Phase 2 (`--mode=l2`)** will introduce compressed radix-tree prefix routing (`internal/radix`) and adaptive speculative decoding (`internal/spec`) and benchmark larger workloads (`qwen2.5-coder:3b`, higher concurrency) where prefix-cache misses and decode throughput diverge sharply.
+- **Clean warm baseline established:** With both workers pre-warmed on `0.5B` at `--concurrency 2`, `l1` routes cleanly (`40 / 40` OK, `6.70s` wall time, `174.06 tok/s`) and slightly lowers TTFT (`p50: 148.44 -> 125.82 ms`, `p95: 195.02 -> 172.73 ms`).
+- **Why `l1` didn't visibly break on this light trace:** On `qwen2.5:0.5b-instruct` at `--concurrency 2`, ~1,700-token prefills are too fast (`~70–150 ms`) to expose round-robin's cache-thrashing penalty. Under heavier load in [Phase 2's 3B stress test](p2_summary.md) (`qwen2.5-coder:3b`, ~2,600-token prefix, `--concurrency 8`), `l1` regresses sharply below `p0` (`p95 TTFT` **2.59× worse**, `p50 TPOT` **+67% slower**).
+- **Next:** **Phase 2 (`--mode=l2`)** replaces stateless round-robin with compressed radix-tree prefix routing (`internal/radix`) and queue-depth scoring so multi-worker scaling preserves KV-cache hits instead of thrashing them.
