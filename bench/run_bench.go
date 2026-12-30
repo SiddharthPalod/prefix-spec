@@ -56,11 +56,11 @@ type ssePayload struct {
 
 func main() {
 	proxyURL := flag.String("proxy", "http://127.0.0.1:8000", "Base URL of prefix-spec proxy")
-	tracesPath := flag.String("traces", "bench/traces.jsonl", "Path to JSONL traces file")
+	tracesPath := flag.String("traces", "bench/out/traces.jsonl", "Path to JSONL traces file")
 	mode := flag.String("mode", "l1", "Mode label for summary output")
 	model := flag.String("model", "local", "Model name passed in OpenAI payload")
 	concurrency := flag.Int("concurrency", 20, "Max concurrent agent sessions")
-	outCSV := flag.String("out-csv", "bench/results_l1.csv", "Path to write per-turn CSV results")
+	outCSV := flag.String("out-csv", "bench/out/results_l1.csv", "Path to write per-turn CSV results")
 	outMD := flag.String("out-md", "", "Optional path to write Markdown summary table")
 	timeout := flag.Duration("timeout", 120*time.Second, "Per-request HTTP timeout")
 	flag.Parse()

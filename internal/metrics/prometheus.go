@@ -13,6 +13,12 @@ type Collector struct {
 	requests     *prometheus.CounterVec
 	inflight     *prometheus.GaugeVec
 	outputTokens *prometheus.CounterVec
+
+	// Phase 2 metrics
+	prefixHitRatio *prometheus.HistogramVec
+	radixLookup    *prometheus.HistogramVec
+	specAcceptance *prometheus.HistogramVec
+	specGateBypass *prometheus.CounterVec
 }
 
 // NewCollector registers prefix-spec metrics with reg and tags all observations with mode.
@@ -41,9 +47,38 @@ func NewCollector(reg prometheus.Registerer, mode string) *Collector {
 			Name: "prefixspec_output_tokens_total",
 			Help: "Total generated output token chunks per worker.",
 		}, []string{"mode", "worker"}),
+		prefixHitRatio: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "prefixspec_prefix_hit_ratio",
+			Help:    "Matched prefix tokens / total prompt tokens per routed request.",
+			Buckets: []float64{0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0},
+		}, []string{"mode", "worker"}),
+		radixLookup: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "prefixspec_radix_lookup_seconds",
+			Help:    "Time spent looking up prefix affinity and scoring workers.",
+			Buckets: []float64{0.0001, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.05},
+		}, []string{"mode"}),
+		specAcceptance: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "prefixspec_spec_acceptance_ratio",
+			Help:    "Rolling speculative decoding acceptance rate (alpha) observed by the gate.",
+			Buckets: []float64{0.1, 0.25, 0.45, 0.55, 0.7, 0.85, 1.0},
+		}, []string{"mode", "session_bucket"}),
+		specGateBypass: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "prefixspec_spec_gate_bypass_total",
+			Help: "Count of speculative decoding gate bypasses by reason.",
+		}, []string{"mode", "reason"}),
 	}
 
-	reg.MustRegister(c.ttft, c.tpot, c.requests, c.inflight, c.outputTokens)
+	reg.MustRegister(
+		c.ttft,
+		c.tpot,
+		c.requests,
+		c.inflight,
+		c.outputTokens,
+		c.prefixHitRatio,
+		c.radixLookup,
+		c.specAcceptance,
+		c.specGateBypass,
+	)
 	return c
 }
 
@@ -68,5 +103,28 @@ func (c *Collector) ObserveStream(worker, status string, ttftSec, tpotSec float6
 	}
 	if outputTokens > 0 {
 		c.outputTokens.WithLabelValues(c.mode, worker).Add(float64(outputTokens))
+	}
+}
+
+// ObserveL2Route records prefix hit ratio and radix lookup latency for an L2 routing decision.
+func (c *Collector) ObserveL2Route(worker string, hitRatio float64, lookupSec float64) {
+	if c == nil {
+		return
+	}
+	c.prefixHitRatio.WithLabelValues(c.mode, worker).Observe(hitRatio)
+	c.radixLookup.WithLabelValues(c.mode).Observe(lookupSec)
+}
+
+// ObserveSpecGate records the gate's rolling alpha and any bypass reason.
+func (c *Collector) ObserveSpecGate(sessionBucket string, alpha float64, bypassed bool, reason string) {
+	if c == nil {
+		return
+	}
+	if sessionBucket == "" {
+		sessionBucket = "default"
+	}
+	c.specAcceptance.WithLabelValues(c.mode, sessionBucket).Observe(alpha)
+	if bypassed && reason != "" {
+		c.specGateBypass.WithLabelValues(c.mode, reason).Inc()
 	}
 }

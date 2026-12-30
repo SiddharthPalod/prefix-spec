@@ -16,7 +16,7 @@ Switchable L7 LLM inference proxy (`--mode=l1|l2|l3|l4`) written in Go with real
 ```bash
 go test ./...
 go build -o prefix-spec ./cmd/proxy
-python bench/gen_traces.py --sessions 8 --turns 5 --output bench/traces.jsonl
+python bench/gen_traces.py --sessions 8 --turns 5 --output bench/out/traces.jsonl
 ```
 
 ## Running in Google Colab
@@ -34,14 +34,14 @@ nohup ./prefix-spec \
   --listen=:8000 > /content/proxy.log 2>&1 &
 
 # 3. Generate traces & run benchmark
-python3 bench/gen_traces.py --sessions 8 --turns 5 --prefix-words 1300 --max-tokens 32 --output bench/traces.jsonl
+python3 bench/gen_traces.py --sessions 8 --turns 5 --prefix-words 1300 --max-tokens 32 --output bench/out/traces.jsonl
 go run ./bench/run_bench.go \
   --proxy http://127.0.0.1:8000 \
-  --traces bench/traces.jsonl \
+  --traces bench/out/traces.jsonl \
   --mode l1 \
   --model qwen2.5:0.5b-instruct \
   --concurrency 2 \
   --timeout 5m \
-  --out-csv bench/results_l1.csv \
-  --out-md bench/results_l1.md
+  --out-csv bench/out/results_l1.csv \
+  --out-md bench/out/results_l1.md
 ```

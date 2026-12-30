@@ -32,6 +32,10 @@ func main() {
 	healthIntervalFlag := flag.Duration("health-interval", cfg.HealthInterval, "Worker /health poll interval")
 	requestTimeoutFlag := flag.Duration("request-timeout", cfg.RequestTimeout, "Upstream request timeout")
 	scrapeSlotsFlag := flag.Bool("scrape-slots", cfg.ScrapeSlots, "Enable periodic /slots polling on workers")
+	betaFlag := flag.Float64("beta", cfg.Beta, "L2 prefix-match weight")
+	lambdaFlag := flag.Float64("lambda", cfg.Lambda, "L2 queue-depth penalty weight")
+	blockSizeFlag := flag.Int("block-size", cfg.BlockSize, "L2 radix prefix block size in tokens")
+	maxDraftKFlag := flag.Int("max-draft-k", cfg.MaxDraftK, "L2 adaptive speculation max DraftK")
 	flag.Parse()
 
 	cfg.Mode = config.Mode(strings.ToLower(strings.TrimSpace(*modeFlag)))
@@ -42,6 +46,10 @@ func main() {
 	cfg.HealthInterval = *healthIntervalFlag
 	cfg.RequestTimeout = *requestTimeoutFlag
 	cfg.ScrapeSlots = *scrapeSlotsFlag
+	cfg.Beta = *betaFlag
+	cfg.Lambda = *lambdaFlag
+	cfg.BlockSize = *blockSizeFlag
+	cfg.MaxDraftK = *maxDraftKFlag
 
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("invalid configuration: %v", err)
@@ -59,12 +67,12 @@ func main() {
 		go scraper.StartLoop(ctx, cfg.SlotScrapeInterval)
 	}
 
-	r, err := buildRouter(cfg.Mode, pool)
+	collector := metrics.NewCollector(prometheus.DefaultRegisterer, string(cfg.Mode))
+	r, err := buildRouter(cfg, pool, collector)
 	if err != nil {
 		log.Fatalf("router init failed: %v", err)
 	}
 
-	collector := metrics.NewCollector(prometheus.DefaultRegisterer, string(cfg.Mode))
 	handler := ingress.NewHandler(r, pool, collector, cfg.RequestTimeout)
 
 	mux := http.NewServeMux()
@@ -111,12 +119,19 @@ func main() {
 	}
 }
 
-func buildRouter(mode config.Mode, pool *worker.Pool) (router.Router, error) {
-	switch mode {
+func buildRouter(cfg config.Config, pool *worker.Pool, collector *metrics.Collector) (router.Router, error) {
+	switch cfg.Mode {
 	case config.ModeL1:
 		return router.NewL1Naive(pool), nil
+	case config.ModeL2:
+		l2Cfg := router.DefaultL2Config()
+		l2Cfg.Beta = cfg.Beta
+		l2Cfg.Lambda = cfg.Lambda
+		l2Cfg.BlockSize = cfg.BlockSize
+		l2Cfg.Spec.MaxDraftK = cfg.MaxDraftK
+		return router.NewL2Radix(pool, l2Cfg, collector), nil
 	default:
-		return nil, fmt.Errorf("mode %q is not implemented in Phase 1 (supported: l1)", mode)
+		return nil, fmt.Errorf("mode %q is not yet implemented (supported: l1, l2)", cfg.Mode)
 	}
 }
 

@@ -10,7 +10,8 @@ models/
 *.gguf
 *.bin
 
-# Benchmark outputs (keep raw traces/CSVs ignored; commit concise bench/p*_summary.md)
+# Benchmark outputs (keep raw traces/CSVs in bench/out/ ignored; commit concise bench/p*_summary.md)
+bench/out/
 bench/traces.jsonl
 bench/results_*.csv
 bench/results_*.md

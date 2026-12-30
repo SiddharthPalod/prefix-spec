@@ -94,7 +94,7 @@ def main() -> None:
     parser.add_argument("--turns", type=int, default=5, help="Sequential turns per session")
     parser.add_argument("--prefix-words", type=int, default=1300, help="Approx words in shared system prompt (~1700 tokens)")
     parser.add_argument("--max-tokens", type=int, default=128, help="Max tokens per turn")
-    parser.add_argument("--output", type=Path, default=Path("bench/traces.jsonl"), help="Output JSONL path")
+    parser.add_argument("--output", type=Path, default=Path("bench/out/traces.jsonl"), help="Output JSONL path")
     args = parser.parse_args()
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -39,6 +39,10 @@ type Config struct {
 	RequestTimeout     time.Duration
 	ScrapeSlots        bool
 	SlotScrapeInterval time.Duration
+	Beta               float64
+	Lambda             float64
+	BlockSize          int
+	MaxDraftK          int
 }
 
 // Default returns baseline configuration values suitable for local or Colab execution.
@@ -54,6 +58,10 @@ func Default() Config {
 		RequestTimeout:     120 * time.Second,
 		ScrapeSlots:        false,
 		SlotScrapeInterval: 2 * time.Second,
+		Beta:               1.0,
+		Lambda:             0.5,
+		BlockSize:          16,
+		MaxDraftK:          6,
 	}
 }
 
