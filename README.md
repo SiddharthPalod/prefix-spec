@@ -7,7 +7,7 @@ Switchable L7 LLM inference proxy (`--mode=l1|l2|l3|l4`) written in Go with real
 | Phase | Mode | Description | Status | Summary |
 | --- | --- | --- | --- | --- |
 | Phase 1 | `l1` | Shared OpenAI HTTP/SSE proxy, atomic round-robin router, Prometheus metrics, & benchmark harness | Complete | [bench/p1_summary.md](bench/p1_summary.md) ([CPU vs GPU](bench/cpu_vs_gpu_summary.md), [CPU Exp](bench/p1_cpu_experiment.md)) |
-| Phase 2 | `l2` | Compressed radix-tree prefix routing + load-aware scoring + adaptive speculative decoding gate ($\alpha$ threshold) | Planned | — |
+| Phase 2 | `l2` | Compressed radix-tree prefix routing + load-aware scoring + adaptive speculative decoding gate ($\alpha$ threshold) | Complete | [bench/p2_summary.md](bench/p2_summary.md) |
 | Phase 3 | `l3` | Tiered KV-cache global block-hash index + CPU/shared-pool offload (`vLLM + LMCache` / `llama.cpp` slots) | Planned | — |
 | Phase 4 | `l4` | Disaggregated Prefill/Decode (`P -> KV handoff -> D`) with `kv_transfer_ms` profiling | Planned | — |
 
