@@ -32,11 +32,13 @@ type traceTurn struct {
 
 type traceSession struct {
 	SessionID string      `json:"session_id"`
+	Workload  string      `json:"workload"`
 	Turns     []traceTurn `json:"turns"`
 }
 
 type turnResult struct {
 	SessionID    string
+	Workload     string
 	Turn         int
 	TTFTMs       float64
 	TPOTMs       float64
@@ -92,7 +94,7 @@ func main() {
 			defer func() { <-sem }()
 
 			for _, turn := range s.Turns {
-				res := executeTurn(client, baseURL, *model, s.SessionID, turn)
+				res := executeTurn(client, baseURL, *model, s.SessionID, s.Workload, turn)
 				mu.Lock()
 				results = append(results, res)
 				mu.Unlock()
@@ -140,9 +142,10 @@ func loadTraces(path string) ([]traceSession, error) {
 	return sessions, scanner.Err()
 }
 
-func executeTurn(client *http.Client, baseURL, model, sessionID string, turn traceTurn) turnResult {
+func executeTurn(client *http.Client, baseURL, model, sessionID, workload string, turn traceTurn) turnResult {
 	res := turnResult{
 		SessionID: sessionID,
+		Workload:  workload,
 		Turn:      turn.Turn,
 		Status:    "ok",
 	}
@@ -251,7 +254,7 @@ func writeCSV(path string, results []turnResult) error {
 	w := csv.NewWriter(f)
 	defer w.Flush()
 
-	_ = w.Write([]string{"session_id", "turn", "ttft_ms", "tpot_ms", "total_ms", "output_tokens", "status"})
+	_ = w.Write([]string{"session_id", "turn", "ttft_ms", "tpot_ms", "total_ms", "output_tokens", "status", "workload"})
 	for _, r := range results {
 		_ = w.Write([]string{
 			r.SessionID,
@@ -261,12 +264,42 @@ func writeCSV(path string, results []turnResult) error {
 			fmt.Sprintf("%.2f", r.TotalMs),
 			strconv.Itoa(r.OutputTokens),
 			r.Status,
+			r.Workload,
 		})
 	}
 	return w.Error()
 }
 
 func formatSummary(mode string, results []turnResult, wall time.Duration) string {
+	var sb strings.Builder
+	sb.WriteString("| Mode | Requests (OK/Err) | p50 TTFT (ms) | p95 TTFT (ms) | p99 TTFT (ms) | p50 TPOT (ms) | p95 TPOT (ms) | p99 TPOT (ms) | Throughput (tok/s) | Wall (s) |\n")
+	sb.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	sb.WriteString(formatSummaryRow(mode, results, wall))
+
+	byWorkload := make(map[string][]turnResult)
+	var workloadNames []string
+	for _, r := range results {
+		if r.Workload == "" {
+			continue
+		}
+		if _, ok := byWorkload[r.Workload]; !ok {
+			workloadNames = append(workloadNames, r.Workload)
+		}
+		byWorkload[r.Workload] = append(byWorkload[r.Workload], r)
+	}
+	if len(workloadNames) > 1 {
+		sort.Strings(workloadNames)
+		sb.WriteString("\n\n| Workload | Requests (OK/Err) | p50 TTFT (ms) | p95 TTFT (ms) | p99 TTFT (ms) | p50 TPOT (ms) | p95 TPOT (ms) | p99 TPOT (ms) | Throughput (tok/s) | Wall (s) |\n")
+		sb.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		for _, wl := range workloadNames {
+			sb.WriteString(formatSummaryRow(mode+"/"+wl, byWorkload[wl], wall))
+			sb.WriteByte('\n')
+		}
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func formatSummaryRow(label string, results []turnResult, wall time.Duration) string {
 	var ttfts, tpots []float64
 	var okCount, errCount, totalTokens int
 
@@ -291,12 +324,10 @@ func formatSummary(mode string, results []turnResult, wall time.Duration) string
 	}
 
 	return fmt.Sprintf(
-		"| Mode | Requests (OK/Err) | p50 TTFT (ms) | p95 TTFT (ms) | p50 TPOT (ms) | p95 TPOT (ms) | Throughput (tok/s) | Wall (s) |\n"+
-			"| --- | --- | --- | --- | --- | --- | --- | --- |\n"+
-			"| %s | %d / %d | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f |",
-		mode, okCount, errCount,
-		percentile(ttfts, 50), percentile(ttfts, 95),
-		percentile(tpots, 50), percentile(tpots, 95),
+		"| %s | %d / %d | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f |",
+		label, okCount, errCount,
+		percentile(ttfts, 50), percentile(ttfts, 95), percentile(ttfts, 99),
+		percentile(tpots, 50), percentile(tpots, 95), percentile(tpots, 99),
 		tokPerSec, wall.Seconds(),
 	)
 }

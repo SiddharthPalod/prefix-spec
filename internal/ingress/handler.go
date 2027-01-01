@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/SiddharthPalod/prefix-spec/internal/metrics"
+	"github.com/SiddharthPalod/prefix-spec/internal/pd"
 	"github.com/SiddharthPalod/prefix-spec/internal/router"
 	"github.com/SiddharthPalod/prefix-spec/internal/worker"
 )
@@ -20,6 +21,12 @@ type Handler struct {
 	pool    *worker.Pool
 	metrics *metrics.Collector
 	client  *http.Client
+	pdCoord *pd.Coordinator
+}
+
+// SetPDCoordinator enables two-hop disaggregated prefill/decode execution for L4 routes.
+func (h *Handler) SetPDCoordinator(coord *pd.Coordinator) {
+	h.pdCoord = coord
 }
 
 // NewHandler constructs an ingress Handler with injected router, worker pool, and metrics collector.
@@ -101,6 +108,10 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	}
 
 	workerURL := decision.TargetWorker
+	isDisagg := decision.DecodeWorker != "" && h.pdCoord != nil
+	if isDisagg {
+		workerURL = decision.DecodeWorker
+	}
 	h.metrics.IncInflight(workerURL)
 	defer h.metrics.DecInflight(workerURL)
 
@@ -115,24 +126,43 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		forwardBody = injectDraftK(rawBody, decision.DraftK)
 	}
 
-	upstreamReq, err := http.NewRequestWithContext(
-		r.Context(),
-		http.MethodPost,
-		workerURL+"/v1/chat/completions",
-		bytes.NewReader(forwardBody),
-	)
-	if err != nil {
-		h.metrics.ObserveStream(workerURL, "error", 0, 0, 0)
-		http.Error(w, "failed to build upstream request", http.StatusInternalServerError)
-		return
-	}
-	upstreamReq.Header.Set("Content-Type", "application/json")
-	if auth := r.Header.Get("Authorization"); auth != "" {
-		upstreamReq.Header.Set("Authorization", auth)
-	}
-
 	tStart := time.Now()
-	resp, err := h.client.Do(upstreamReq)
+	var resp *http.Response
+	var cleanup func()
+	if isDisagg {
+		var onPrefillDone func()
+		if pr, ok := h.router.(router.PrefillReporter); ok {
+			prefillWorker := decision.TargetWorker
+			onPrefillDone = func() { pr.ReportPrefillDone(prefillWorker) }
+		}
+		resp, cleanup, err = h.pdCoord.Execute(
+			r.Context(),
+			decision.TargetWorker,
+			decision.DecodeWorker,
+			forwardBody,
+			r.Header.Get("Authorization"),
+			onPrefillDone,
+		)
+		defer cleanup()
+	} else {
+		var upstreamReq *http.Request
+		upstreamReq, err = http.NewRequestWithContext(
+			r.Context(),
+			http.MethodPost,
+			workerURL+"/v1/chat/completions",
+			bytes.NewReader(forwardBody),
+		)
+		if err != nil {
+			h.metrics.ObserveStream(workerURL, "error", 0, 0, 0)
+			http.Error(w, "failed to build upstream request", http.StatusInternalServerError)
+			return
+		}
+		upstreamReq.Header.Set("Content-Type", "application/json")
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			upstreamReq.Header.Set("Authorization", auth)
+		}
+		resp, err = h.client.Do(upstreamReq)
+	}
 	if err != nil {
 		status := classifyError(r.Context(), err)
 		h.metrics.ObserveStream(workerURL, status, 0, 0, 0)

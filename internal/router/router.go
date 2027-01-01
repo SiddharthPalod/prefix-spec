@@ -22,3 +22,9 @@ type Router interface {
 type SpecReporter interface {
 	RecordSpecOutcome(sessionID string, accepted, drafted int)
 }
+
+// PrefillReporter is optionally implemented by disaggregated routers (L4) so the
+// coordinator can release prefill concurrency as soon as Hop 1 completes.
+type PrefillReporter interface {
+	ReportPrefillDone(prefillWorker string)
+}

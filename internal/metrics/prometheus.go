@@ -25,6 +25,12 @@ type Collector struct {
 	kvHydrateSeconds *prometheus.HistogramVec
 	kvOffloadBytes   *prometheus.CounterVec
 	kvAdmissionDrops *prometheus.CounterVec
+
+	// Phase 4 metrics
+	pdHandoffSeconds       *prometheus.HistogramVec
+	pdKVBytesTransferred   *prometheus.CounterVec
+	pdFallbackTotal        *prometheus.CounterVec
+	decodePoolUtilization  *prometheus.GaugeVec
 }
 
 // NewCollector registers prefix-spec metrics with reg and tags all observations with mode.
@@ -89,6 +95,23 @@ func NewCollector(reg prometheus.Registerer, mode string) *Collector {
 			Name: "prefixspec_kv_admission_drops_total",
 			Help: "Tier-2 KV hydration drops by backpressure reason.",
 		}, []string{"mode", "reason"}),
+		pdHandoffSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "prefixspec_pd_handoff_seconds",
+			Help:    "Time between prefill completion and decode start in seconds.",
+			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5},
+		}, []string{"mode", "transport"}),
+		pdKVBytesTransferred: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "prefixspec_pd_kv_bytes_transferred",
+			Help: "Volume of KV state moved per request in bytes.",
+		}, []string{"mode", "transport"}),
+		pdFallbackTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "prefixspec_pd_fallback_total",
+			Help: "Recomputes triggered on decode worker when PD handoff fails.",
+		}, []string{"mode", "reason"}),
+		decodePoolUtilization: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "prefixspec_decode_pool_utilization",
+			Help: "Active decode slots vs. capacity per decode worker.",
+		}, []string{"worker"}),
 	}
 
 	reg.MustRegister(
@@ -105,6 +128,10 @@ func NewCollector(reg prometheus.Registerer, mode string) *Collector {
 		c.kvHydrateSeconds,
 		c.kvOffloadBytes,
 		c.kvAdmissionDrops,
+		c.pdHandoffSeconds,
+		c.pdKVBytesTransferred,
+		c.pdFallbackTotal,
+		c.decodePoolUtilization,
 	)
 	return c
 }
@@ -186,4 +213,36 @@ func (c *Collector) ObserveKVAdmissionDrop(reason string) {
 		return
 	}
 	c.kvAdmissionDrops.WithLabelValues(c.mode, reason).Inc()
+}
+
+// ObservePDHandoff records KV transfer duration and bytes for a Phase 4 handoff.
+func (c *Collector) ObservePDHandoff(transport string, seconds float64, bytes int64) {
+	if c == nil {
+		return
+	}
+	if transport == "" {
+		transport = "unknown"
+	}
+	if seconds >= 0 {
+		c.pdHandoffSeconds.WithLabelValues(c.mode, transport).Observe(seconds)
+	}
+	if bytes > 0 {
+		c.pdKVBytesTransferred.WithLabelValues(c.mode, transport).Add(float64(bytes))
+	}
+}
+
+// ObservePDFallback increments the Phase 4 fallback counter ("timeout", "oom", "peer_err").
+func (c *Collector) ObservePDFallback(reason string) {
+	if c == nil || reason == "" {
+		return
+	}
+	c.pdFallbackTotal.WithLabelValues(c.mode, reason).Inc()
+}
+
+// SetDecodePoolUtilization sets active decode slot utilization ratio [0..1] for worker.
+func (c *Collector) SetDecodePoolUtilization(worker string, ratio float64) {
+	if c == nil || worker == "" {
+		return
+	}
+	c.decodePoolUtilization.WithLabelValues(worker).Set(ratio)
 }

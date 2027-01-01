@@ -16,6 +16,7 @@ import (
 	"github.com/SiddharthPalod/prefix-spec/internal/ingress"
 	"github.com/SiddharthPalod/prefix-spec/internal/kvpool"
 	"github.com/SiddharthPalod/prefix-spec/internal/metrics"
+	"github.com/SiddharthPalod/prefix-spec/internal/pd"
 	"github.com/SiddharthPalod/prefix-spec/internal/router"
 	"github.com/SiddharthPalod/prefix-spec/internal/worker"
 	"github.com/prometheus/client_golang/prometheus"
@@ -41,6 +42,10 @@ func main() {
 	gammaFlag := flag.Float64("gamma", cfg.Gamma, "L3 Tier-2 hydration penalty weight")
 	kvBudgetMBFlag := flag.Int64("kv-budget-mb", cfg.KVBudgetMB, "L3 Tier-2 CPU offload budget in MB")
 	maxHydratesFlag := flag.Int("max-hydrates", cfg.MaxHydrates, "L3 max concurrent Tier-2 hydrations")
+	prefillWorkersFlag := flag.String("prefill-workers", strings.Join(cfg.PrefillWorkers, ","), "L4 comma-separated prefill worker URLs")
+	decodeWorkersFlag := flag.String("decode-workers", strings.Join(cfg.DecodeWorkers, ","), "L4 comma-separated decode worker URLs")
+	handoffTimeoutFlag := flag.Duration("handoff-timeout", cfg.HandoffTimeout, "L4 KV handoff timeout before decode recompute fallback")
+	kvDirFlag := flag.String("kv-dir", cfg.KVDir, "L4 shared KV slot staging directory (e.g. /dev/shm/kv_slots)")
 	flag.Parse()
 
 	cfg.Mode = config.Mode(strings.ToLower(strings.TrimSpace(*modeFlag)))
@@ -59,6 +64,10 @@ func main() {
 	cfg.Gamma = *gammaFlag
 	cfg.KVBudgetMB = *kvBudgetMBFlag
 	cfg.MaxHydrates = *maxHydratesFlag
+	cfg.PrefillWorkers = config.ParseWorkers(*prefillWorkersFlag)
+	cfg.DecodeWorkers = config.ParseWorkers(*decodeWorkersFlag)
+	cfg.HandoffTimeout = *handoffTimeoutFlag
+	cfg.KVDir = strings.TrimSpace(*kvDirFlag)
 
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("invalid configuration: %v", err)
@@ -67,7 +76,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool := worker.NewPool(cfg.Workers, cfg.HealthTimeout)
+	allWorkers := mergeWorkers(cfg.Workers, cfg.PrefillWorkers, cfg.DecodeWorkers)
+	pool := worker.NewPool(allWorkers, cfg.HealthTimeout)
 	pool.SetHealthPath(cfg.HealthPath)
 	go pool.StartHealthLoop(ctx, cfg.HealthInterval)
 
@@ -83,6 +93,19 @@ func main() {
 	}
 
 	handler := ingress.NewHandler(r, pool, collector, cfg.RequestTimeout)
+	if cfg.Mode == config.ModeL4 {
+		backend := kvpool.NewLlamaSlotBackend(cfg.HandoffTimeout)
+		transport := pd.NewShmTransport(backend, cfg.KVDir)
+		leases := pd.NewLeaseManager(transport.CleanupArtifact)
+		coord := pd.NewCoordinator(
+			&http.Client{Timeout: cfg.RequestTimeout},
+			transport,
+			leases,
+			collector,
+			pd.CoordinatorConfig{HandoffTimeout: cfg.HandoffTimeout},
+		)
+		handler.SetPDCoordinator(coord)
+	}
 
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
@@ -151,9 +174,33 @@ func buildRouter(cfg config.Config, pool *worker.Pool, collector *metrics.Collec
 		l3Cfg.Policy.MaxConcurrentHydrates = cfg.MaxHydrates
 		backend := kvpool.NewLlamaSlotBackend(10 * time.Second)
 		return router.NewL3Tiered(pool, l3Cfg, backend, collector), nil
+	case config.ModeL4:
+		l4Cfg := router.DefaultL4Config()
+		l4Cfg.Beta = cfg.Beta
+		l4Cfg.Lambda = cfg.Lambda
+		l4Cfg.BlockSize = cfg.BlockSize
+		l4Cfg.Spec.MaxDraftK = cfg.MaxDraftK
+		l4Cfg.PrefillWorkers = cfg.PrefillWorkers
+		l4Cfg.DecodeWorkers = cfg.DecodeWorkers
+		return router.NewL4Disagg(pool, l4Cfg, collector), nil
 	default:
-		return nil, fmt.Errorf("mode %q is not yet implemented (supported: l1, l2, l3)", cfg.Mode)
+		return nil, fmt.Errorf("mode %q is not yet implemented (supported: l1, l2, l3, l4)", cfg.Mode)
 	}
+}
+
+func mergeWorkers(groups ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, g := range groups {
+		for _, w := range g {
+			if _, ok := seen[w]; ok {
+				continue
+			}
+			seen[w] = struct{}{}
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func normalizeAddr(raw string) string {

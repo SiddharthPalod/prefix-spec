@@ -9,7 +9,7 @@ Switchable L7 LLM inference proxy (`--mode=l1|l2|l3|l4`) written in Go with real
 | Phase 1 | `l1` | Shared OpenAI HTTP/SSE proxy, atomic round-robin router, Prometheus metrics, & benchmark harness | Complete | [bench/p1_summary.md](bench/p1_summary.md) ([CPU vs GPU](bench/cpu_vs_gpu_summary.md), [CPU Exp](bench/p1_cpu_experiment.md)) |
 | Phase 2 | `l2` | Compressed radix-tree prefix routing + load-aware scoring + adaptive speculative decoding gate ($\alpha$ threshold) | Complete | [bench/p2_summary.md](bench/p2_summary.md) |
 | Phase 3 | `l3` | Tiered KV-cache global block-hash index + CPU/shared-pool offload (`llama.cpp` `/dev/shm` slots / `LMCache`) | Complete | [bench/p3_summary.md](bench/p3_summary.md) ([12k Study](bench/p3_12k_cache_study.md)) |
-| Phase 4 | `l4` | Disaggregated Prefill/Decode (`P -> KV handoff -> D`) with `kv_transfer_ms` profiling | Planned | — |
+| Phase 4 | `l4` | Disaggregated Prefill/Decode (`P -> KV handoff -> D`) with `kv_transfer_ms` profiling | Implemented | — |
 
 > **Architectural Progression:** `p0` (1 worker) hits a scaling wall beyond 1 GPU and evicts KV caches when distinct prefixes exceed VRAM. `l1` (round-robin) adds multi-worker scaling but thrashes KV prefixes (`p95 TTFT` 2.59× worse on 3B). `l2` (radix + queue scoring) eliminates `l1`'s cache thrashing (`p95 TTFT` 2.83× faster than `l1`). `l3` (slot-LRU + tiered KV) beats `p0` by 3.29× (`28.0s` vs `92.1s`) and `l2` by 1.60× on 2× T4 GPUs under heavy 10-prefix overflow, and `l4` isolates long prefills from active decode streams.
 
@@ -120,7 +120,27 @@ Kaggle provides free dual T4 GPUs (`GPU T4 x2`), letting `prefix-spec` pin each 
    run_mode("l1", [])
    run_mode("l2", ["--beta=1.0", "--lambda=0.5"])
    run_mode("l3", ["--beta=1.0", "--beta2=0.7", "--lambda=0.5", "--gamma=0.3"])
+   run_mode("l4", [
+       "--prefill-workers=http://127.0.0.1:8081",
+       "--decode-workers=http://127.0.0.1:8082",
+       "--handoff-timeout=5s",
+       "--kv-dir=/dev/shm/kv_slots",
+   ])
    ```
+
+4. **Mixed-Load Bottleneck Sweep (L3 vs L4 Crossover: steady short streams + long-context prefill bursts):**
+   ```python
+   subprocess.run([
+       "python3", "bench/gen_traces.py",
+       "--workload", "mixed-burst",
+       "--sessions", "24", "--turns", "4",
+       "--prefix-words", "4500", "--short-prefix-words", "150",
+       "--max-tokens", "128", "--burst-max-tokens", "16",
+       "--distinct-prefixes", "8", "--burst-ratio", "0.35",
+       "--output", "bench/out/traces_mixed_burst.jsonl",
+   ], check=True)
+   ```
+   Run `l3` and `l4` against `bench/out/traces_mixed_burst.jsonl` to compare `short_decode` `p99 TPOT (ms)` against `l4` KV handoff overhead.
 
 ## Benchmark Summaries
 

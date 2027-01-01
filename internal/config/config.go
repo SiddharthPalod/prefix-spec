@@ -47,6 +47,10 @@ type Config struct {
 	Gamma              float64
 	KVBudgetMB         int64
 	MaxHydrates        int
+	PrefillWorkers     []string
+	DecodeWorkers      []string
+	HandoffTimeout     time.Duration
+	KVDir              string
 }
 
 // Default returns baseline configuration values suitable for local or Colab execution.
@@ -70,6 +74,10 @@ func Default() Config {
 		Gamma:              0.3,
 		KVBudgetMB:         4096,
 		MaxHydrates:        2,
+		PrefillWorkers:     ParseWorkers(envOrDefault("PREFIXSPEC_PREFILL_WORKERS", "")),
+		DecodeWorkers:      ParseWorkers(envOrDefault("PREFIXSPEC_DECODE_WORKERS", "")),
+		HandoffTimeout:     5 * time.Second,
+		KVDir:              envOrDefault("PREFIXSPEC_KV_DIR", "/dev/shm/kv_slots"),
 	}
 }
 
@@ -81,7 +89,7 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.ListenAddr) == "" {
 		return fmt.Errorf("listen address cannot be empty")
 	}
-	if len(c.Workers) == 0 {
+	if len(c.Workers) == 0 && len(c.PrefillWorkers) == 0 && len(c.DecodeWorkers) == 0 {
 		return fmt.Errorf("at least one worker URL must be configured")
 	}
 	if c.HealthInterval <= 0 {
